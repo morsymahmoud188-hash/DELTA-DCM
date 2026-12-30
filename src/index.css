@@ -1,0 +1,166 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Plus Jakarta Sans", "Cairo", system-ui, sans-serif;
+  --font-body: "Manrope", "Cairo", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-body);
+    scroll-behavior: smooth;
+  }
+
+  h1, h2, h3, h4 {
+    font-family: var(--font-display);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.dir-auto {
+  unicode-bidi: plaintext;
+}
+
+/* Crisp custom scrollbars for technical panels */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.45);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.65);
+}
+
+/* Technical markdown prose inside AI answers */
+.tech-prose {
+  font-size: 0.9375rem;
+  line-height: 1.7;
+  color: #1e293b;
+}
+
+.tech-prose p {
+  margin-bottom: 0.75rem;
+}
+
+.tech-prose p:last-child {
+  margin-bottom: 0;
+}
+
+.tech-prose h1,
+.tech-prose h2,
+.tech-prose h3 {
+  font-weight: 700;
+  color: #0f172a;
+  margin-top: 1rem;
+  margin-bottom: 0.4rem;
+}
+
+.tech-prose h3 {
+  font-size: 0.975rem;
+}
+
+.tech-prose ul,
+.tech-prose ol {
+  margin: 0.5rem 0 0.75rem;
+  padding-inline-start: 1.35rem;
+}
+
+.tech-prose ul {
+  list-style-type: disc;
+}
+
+.tech-prose ol {
+  list-style-type: decimal;
+}
+
+.tech-prose li {
+  margin-bottom: 0.25rem;
+}
+
+.tech-prose code {
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  background-color: #f1f5f9;
+  color: #0c4a6e;
+  padding: 0.1rem 0.35rem;
+  border-radius: 0.25rem;
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+.tech-prose pre {
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  background-color: #0f172a;
+  color: #e2e8f0;
+  padding: 0.875rem 1rem;
+  border-radius: 0.5rem;
+  overflow-x: auto;
+  margin: 0.75rem 0;
+  direction: ltr;
+  text-align: left;
+}
+
+.tech-prose pre code {
+  background: transparent;
+  color: inherit;
+  padding: 0;
+}
+
+.tech-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.75rem 0;
+  font-size: 0.8125rem;
+  border: 1px solid #e2e8f0;
+  display: block;
+  overflow-x: auto;
+}
+
+.tech-prose th,
+.tech-prose td {
+  border-bottom: 1px solid #e2e8f0;
+  padding: 0.5rem 0.75rem;
+  text-align: start;
+  white-space: nowrap;
+}
+
+.tech-prose th {
+  background-color: #f8fafc;
+  font-weight: 600;
+  color: #334155;
+}
+
+.tech-prose strong {
+  font-weight: 600;
+  color: #0f172a;
+}
+
+.tech-prose blockquote {
+  border: 1px solid #cbd5e1;
+  background-color: #f8fafc;
+  padding: 0.65rem 0.9rem;
+  border-radius: 0.5rem;
+  margin: 0.75rem 0;
+  color: #334155;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+}

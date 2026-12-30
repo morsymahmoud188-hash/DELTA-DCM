@@ -1,0 +1,231 @@
+{
+  "entities": {
+    "KbDoc": {
+      "title": "KbDoc",
+      "description": "Public technical knowledge base document containing extracted engineering details from BOM spreadsheets, SCX wiring diagrams, chiller, fan coil, and AHU manuals. Contains zero PII.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 160,
+          "description": "Human-readable document title"
+        },
+        "category": {
+          "type": "string",
+          "enum": ["SCX", "CHX", "CHW", "UW", "UX", "Fan Coil Units", "Air Handling Units", "UCEH", "General", "Chiller", "Fan Coil", "AHU", "BOM", "Wiring"],
+          "description": "Equipment or documentation category"
+        },
+        "docType": {
+          "type": "string",
+          "enum": ["wiring_diagram", "bom", "manual", "datasheet", "note"],
+          "description": "Format type of the source engineering document"
+        },
+        "modelCode": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Primary controller or HVAC unit model code"
+        },
+        "variation": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Optional machine configuration variation such as Condenser, Condenser + Hot Gas, Condenser + Hot Gas + Crankcase Heater, or with Evaporator Fan"
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 1200,
+          "description": "Concise technical summary shown in library cards"
+        },
+        "extractedText": {
+          "type": "string",
+          "maxLength": 180000,
+          "description": "Extracted searchable text, terminal blocks, I/O points, wiring specs, and procedures"
+        },
+        "sourceFileName": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Original filename uploaded by the administrator"
+        },
+        "mimeType": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "IANA MIME type of source document"
+        },
+        "fileUrl": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Optional relative server URL to preview the uploaded asset"
+        },
+        "tags": {
+          "type": "array",
+          "description": "Up to 10 short engineering tags"
+        },
+        "partCount": {
+          "type": "integer",
+          "description": "Number of linked structured BOM rows"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "archived"],
+          "description": "Visibility state for public technical support queries"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last modification"
+        },
+        "createdBy": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128,
+          "description": "UID of the verified administrator who created the document"
+        }
+      },
+      "required": [
+        "title",
+        "category",
+        "docType",
+        "modelCode",
+        "summary",
+        "extractedText",
+        "sourceFileName",
+        "mimeType",
+        "fileUrl",
+        "tags",
+        "partCount",
+        "status",
+        "createdAt",
+        "updatedAt",
+        "createdBy"
+      ]
+    },
+    "BomItem": {
+      "title": "BomItem",
+      "description": "Structured Bill of Materials line item linked to a parent KbDoc. Contains zero PII.",
+      "type": "object",
+      "properties": {
+        "docId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128,
+          "description": "Parent KbDoc identifier"
+        },
+        "category": {
+          "type": "string",
+          "enum": ["SCX", "CHX", "CHW", "UW", "UX", "Fan Coil Units", "Air Handling Units", "UCEH", "General", "Chiller", "Fan Coil", "AHU", "BOM", "Wiring"],
+          "description": "Equipment category inherited from parent document"
+        },
+        "partNumber": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Manufacturer or internal part code"
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300,
+          "description": "Component description"
+        },
+        "specification": {
+          "type": "string",
+          "maxLength": 400,
+          "description": "Voltage, rating, signal type, or technical spec"
+        },
+        "manufacturer": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Brand or manufacturer name"
+        },
+        "qty": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Quantity value"
+        },
+        "unit": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Unit of measure such as PCS, M, SET"
+        },
+        "referenceTag": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Panel or schematic tag reference"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "archived"],
+          "description": "Visibility state synchronized with parent document"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server modification timestamp"
+        },
+        "createdBy": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128,
+          "description": "UID of the verified administrator who created the row"
+        }
+      },
+      "required": [
+        "docId",
+        "category",
+        "partNumber",
+        "description",
+        "specification",
+        "manufacturer",
+        "qty",
+        "unit",
+        "referenceTag",
+        "status",
+        "createdAt",
+        "updatedAt",
+        "createdBy"
+      ]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Authorized administrator marker document keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "role": {
+          "type": "string",
+          "enum": ["admin"],
+          "description": "Assigned role"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        }
+      },
+      "required": ["role", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/kb_docs/{docId}": {
+      "schema": { "$ref": "#/entities/KbDoc" },
+      "description": "Publicly readable technical documentation records managed exclusively by verified Delta DCM administrators."
+    },
+    "/bom_items/{itemId}": {
+      "schema": { "$ref": "#/entities/BomItem" },
+      "description": "Publicly readable structured BOM rows linked to parent kb_docs documents, managed exclusively by verified Delta DCM administrators."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Administrator authorization markers."
+    }
+  }
+}
