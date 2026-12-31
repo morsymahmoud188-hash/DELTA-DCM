@@ -7,6 +7,7 @@ import {
   testFirestoreConnection,
 } from './lib/firebase';
 import {
+  fetchPublicKb,
   listActiveBomItems,
   listActiveKbDocs,
   listAllKbDocsForAdmin,
@@ -67,7 +68,6 @@ export default function App() {
   }, [lang]);
 
   useEffect(() => {
-    testFirestoreConnection();
     const unsub = onAuthStateChanged(auth, (currentUser) => {
       setUser(currentUser);
       setAuthReady(true);
@@ -75,19 +75,37 @@ export default function App() {
     return unsub;
   }, []);
 
+  useEffect(() => {
+    if (!authReady || !isAdmin) return;
+    testFirestoreConnection();
+  }, [authReady, isAdmin]);
+
   const loadKnowledgeBase = useCallback(async () => {
     setLoadingDb(true);
     setLoadError('');
     try {
-      const [activeDocs, activeBom] = await Promise.all([
-        listActiveKbDocs(),
-        listActiveBomItems(),
-      ]);
+      let activeDocs: KbDoc[] = [];
+      let activeBom: BomItem[] = [];
+      try {
+        const publicData = await fetchPublicKb();
+        activeDocs = publicData.docs;
+        activeBom = publicData.bomItems;
+      } catch {
+        [activeDocs, activeBom] = await Promise.all([
+          listActiveKbDocs(),
+          listActiveBomItems(),
+        ]);
+      }
       setDocs(activeDocs);
       setBomItems(activeBom);
       if (isAdmin) {
-        const allDocs = await listAllKbDocsForAdmin();
-        setAdminDocs(allDocs);
+        try {
+          const allDocs = await listAllKbDocsForAdmin();
+          setAdminDocs(allDocs);
+        } catch (adminErr) {
+          console.warn('Admin listing fell back to active docs:', adminErr);
+          setAdminDocs(activeDocs);
+        }
       } else {
         setAdminDocs(activeDocs);
       }

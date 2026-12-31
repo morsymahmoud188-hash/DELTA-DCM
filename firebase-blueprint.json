@@ -18,7 +18,7 @@
         },
         "docType": {
           "type": "string",
-          "enum": ["wiring_diagram", "bom", "manual", "datasheet", "note"],
+          "enum": ["wiring_diagram", "bom", "layout", "manual", "datasheet", "note"],
           "description": "Format type of the source engineering document"
         },
         "modelCode": {
@@ -29,7 +29,7 @@
         "variation": {
           "type": "string",
           "maxLength": 100,
-          "description": "Optional machine configuration variation such as Condenser, Condenser + Hot Gas, Condenser + Hot Gas + Crankcase Heater, or with Evaporator Fan"
+          "description": "Optional machine configuration variation such as Condenser Only, Condenser + Hot Gas, or Condenser + Hot Gas + Crankcase Heater"
         },
         "summary": {
           "type": "string",

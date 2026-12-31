@@ -10,6 +10,7 @@ export function formatDocType(type: KbDocType, lang: UiLang): string {
   const map: Record<KbDocType, { ar: string; en: string }> = {
     bom: { ar: 'Bill of Materials', en: 'Bill of Materials' },
     wiring_diagram: { ar: 'Wiring Diagram', en: 'Wiring Diagram' },
+    layout: { ar: 'Layout (اللي أوت)', en: 'Layout' },
     manual: { ar: 'كتيب فني', en: 'Technical Manual' },
     datasheet: { ar: 'مواصفات فنية', en: 'Datasheet' },
     note: { ar: 'ملاحظة هندسية', en: 'Field Note' },
@@ -33,14 +34,18 @@ export function formatCategory(cat: KbCategory | 'All', lang: UiLang): string {
     AHU: { ar: 'Air Handling Units', en: 'Air Handling Units' },
     BOM: { ar: 'BOM', en: 'BOM' },
     Wiring: { ar: 'Wiring', en: 'Wiring' },
-    General: { ar: 'عام', en: 'General' },
+    General: { ar: 'بيانات عامة (General)', en: 'General Data' },
   };
   return map[cat]?.[lang] ?? cat;
 }
 
 export function formatVariation(variation: string | undefined, lang: UiLang): string {
   const clean = String(variation || '').trim();
-  if (!clean) return lang === 'ar' ? 'قياسي (بدون تحديد)' : 'Standard';
+  if (!clean) return lang === 'ar' ? 'عام (غير محدد)' : 'General / Unassigned';
+  if (clean.toLowerCase() === 'condenser') {
+    const preset = VARIATION_PRESETS[0];
+    return lang === 'ar' ? preset.labelAr : preset.labelEn;
+  }
   const preset = VARIATION_PRESETS.find((p) => p.value.toLowerCase() === clean.toLowerCase());
   if (preset) return lang === 'ar' ? preset.labelAr : preset.labelEn;
   return clean;
@@ -67,6 +72,7 @@ export function getCopy(lang: UiLang) {
       addNewModelBtn: 'إضافة / رفع موديل جديد',
       subTabBom: 'Bill of Materials',
       subTabWiring: 'Wiring Diagram',
+      subTabLayout: 'Layout (اللي أوت)',
       subTabManuals: 'Manuals & Specs',
       subTabAsk: 'اسأل AI عن الموديل',
       emptyTabTitle: 'لا توجد بيانات مرفوعة هنا بعد',
@@ -121,7 +127,7 @@ export function getCopy(lang: UiLang) {
       tabPasteBom: 'لصق جدول BOM',
       tabManualNote: 'إضافة ملاحظة فنية',
       dropzoneTitle: 'اسحب الملف هنا أو اضغط للاختيار',
-      dropzoneFormats: 'يدعم: PNG, JPG, WEBP, PDF, CSV, TSV, TXT, MD, JSON (حتى 15MB)',
+      dropzoneFormats: 'يدعم: XLSX, XLS (Excel), PDF, PNG, JPG, WEBP, CSV, TSV, TXT, MD, JSON (حتى 15MB)',
       analyzing: 'جارٍ تحليل الملف واستخراج التوصيلات والبيانات عبر الذكاء الاصطناعي...',
       reviewTitle: 'مراجعة البيانات وتأكيد الماكينة والموديل قبل الحفظ',
       saveToDb: 'حفظ ونشر في الموديل',
@@ -179,6 +185,7 @@ export function getCopy(lang: UiLang) {
     addNewModelBtn: 'Add / Upload Model',
     subTabBom: 'Bill of Materials',
     subTabWiring: 'Wiring Diagram',
+    subTabLayout: 'Layout',
     subTabManuals: 'Manuals & Specs',
     subTabAsk: 'Ask AI',
     emptyTabTitle: 'No files uploaded in this section yet',
@@ -233,7 +240,7 @@ export function getCopy(lang: UiLang) {
     tabPasteBom: 'Paste BOM Table',
     tabManualNote: 'Manual Field Note',
     dropzoneTitle: 'Drop a file here or click to browse',
-    dropzoneFormats: 'Supports: PNG, JPG, WEBP, PDF, CSV, TSV, TXT, MD, JSON (up to 15MB)',
+    dropzoneFormats: 'Supports: XLSX, XLS (Excel), PDF, PNG, JPG, WEBP, CSV, TSV, TXT, MD, JSON (up to 15MB)',
     analyzing: 'Analyzing document and extracting wiring points and BOM rows...',
     reviewTitle: 'Confirm Family, Model & Extracted Data Before Saving',
     saveToDb: 'Save & Publish to Model',

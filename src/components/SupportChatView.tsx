@@ -171,6 +171,15 @@ export const SupportChatView: React.FC<SupportChatViewProps> = ({
         throw new Error(errMessage);
       }
 
+      const resCt = res.headers.get('content-type') || '';
+      if (resCt.includes('text/html')) {
+        throw new Error(
+          lang === 'ar'
+            ? 'السيرفر أرجع صفحة HTML بدلاً من رد الذكاء الاصطناعي. تأكد من تشغيل الخادم ومتغير GEMINI_API_KEY.'
+            : 'Server returned HTML instead of an AI response stream. Verify the server and GEMINI_API_KEY.',
+        );
+      }
+
       const reader = res.body?.getReader();
       if (!reader) throw new Error('Streaming response unavailable.');
 
@@ -214,6 +223,14 @@ export const SupportChatView: React.FC<SupportChatViewProps> = ({
           }
         }
       }
+
+      if (!accText.trim()) {
+        throw new Error(
+          lang === 'ar'
+            ? 'لم يصل رد من نموذج الذكاء الاصطناعي. تحقق من إعداد GEMINI_API_KEY في الاستضافة ثم أعد المحاولة.'
+            : 'No response was received from the AI model. Verify GEMINI_API_KEY in hosting settings and try again.',
+        );
+      }
     } catch (err) {
       if ((err as Error)?.name === 'AbortError') {
         setMessages((prev) =>
@@ -224,7 +241,14 @@ export const SupportChatView: React.FC<SupportChatViewProps> = ({
           ),
         );
       } else {
-        const msg = err instanceof Error ? err.message : 'Unexpected error.';
+        const rawMsg = err instanceof Error ? err.message : 'Unexpected error.';
+        const isNetworkErr =
+          /failed to fetch|networkerror|load failed/i.test(rawMsg);
+        const msg = isNetworkErr
+          ? lang === 'ar'
+            ? 'تعذّر الاتصال بالسيرفر لإرسال السؤال (انقطع الاتصال أو السيرفر يعيد التشغيل). تأكد من الإنترنت ثم أعد المحاولة بعد لحظة.'
+            : 'Could not reach the server to send your question. Check your connection and try again in a moment.'
+          : rawMsg;
         setMessages((prev) =>
           prev.map((m) =>
             m.id === assistantId ? { ...m, content: msg, error: true } : m,
@@ -262,7 +286,7 @@ export const SupportChatView: React.FC<SupportChatViewProps> = ({
       <div className="border-b border-slate-200 bg-white">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto max-w-full">
-            {(['All', ...KB_CATEGORIES] as const).map((cat) => (
+            {(['All', ...KB_CATEGORIES, ...(docs.some((d) => d.category === 'General') ? (['General'] as const) : [])] as const).map((cat) => (
               <button
                 key={cat}
                 type="button"

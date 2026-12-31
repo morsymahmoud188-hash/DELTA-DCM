@@ -47,7 +47,7 @@ service cloud.firestore {
     }
 
     function isValidDocType(dt) {
-      return dt is string && dt in ['wiring_diagram', 'bom', 'manual', 'datasheet', 'note'];
+      return dt is string && dt in ['wiring_diagram', 'bom', 'layout', 'manual', 'datasheet', 'note'];
     }
 
     function isValidStatus(s) {

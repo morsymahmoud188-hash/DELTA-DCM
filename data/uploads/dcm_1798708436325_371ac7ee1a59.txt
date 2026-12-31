@@ -1,0 +1,2 @@
+SCX-3006 Wiring Diagram
+24VAC control, DO1 fan, DI1 flow switch

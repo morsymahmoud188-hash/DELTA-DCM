@@ -25,14 +25,15 @@ import { formatCategory, formatDocType, formatVariation, getCopy } from '../lib/
 import { parseDelimitedBom, toCanonicalFamily } from '../lib/validation';
 import {
   EQUIPMENT_FAMILIES,
-  KB_CATEGORIES,
   KB_DOC_TYPES,
+  UPLOAD_CATEGORIES,
   VARIATION_PRESETS,
   type EquipmentFamilyId,
   type ExtractedBomDraft,
   type ExtractionResult,
   type KbDoc,
   type KbDocType,
+  type UploadCategoryId,
   type UploadPreset,
   type UiLang,
 } from '../types';
@@ -92,13 +93,13 @@ export const AdminUploadStudio: React.FC<AdminUploadStudioProps> = ({
   // Paste BOM state
   const [bomRawText, setBomRawText] = useState('');
   const [bomTitle, setBomTitle] = useState('');
-  const [bomCategory, setBomCategory] = useState<EquipmentFamilyId>('SCX');
+  const [bomCategory, setBomCategory] = useState<UploadCategoryId>('SCX');
   const [bomModel, setBomModel] = useState('');
   const [bomVariation, setBomVariation] = useState('');
 
   // Manual note state
   const [noteTitle, setNoteTitle] = useState('');
-  const [noteCategory, setNoteCategory] = useState<EquipmentFamilyId>('SCX');
+  const [noteCategory, setNoteCategory] = useState<UploadCategoryId>('SCX');
   const [noteDocType, setNoteDocType] = useState<KbDocType>('note');
   const [noteModel, setNoteModel] = useState('');
   const [noteVariation, setNoteVariation] = useState('');
@@ -118,21 +119,20 @@ export const AdminUploadStudio: React.FC<AdminUploadStudioProps> = ({
       setBomModel(preset.modelCode);
       setNoteModel(preset.modelCode);
     }
-    if (preset.variation) {
-      setBomVariation(preset.variation);
-      setNoteVariation(preset.variation);
-    }
+    setBomVariation(preset.variation || '');
+    setNoteVariation(preset.variation || '');
     if (preset.docType) {
       setNoteDocType(preset.docType);
     }
     onConsumePreset?.();
   }, [preset, onConsumePreset]);
 
-  const suggestedModelsForFamily = (fam: EquipmentFamilyId): string[] => {
+  const suggestedModelsForFamily = (fam: UploadCategoryId): string[] => {
+    if (fam === 'General') return [];
     const meta = EQUIPMENT_FAMILIES.find((f) => f.id === fam);
     const set = new Set<string>(meta?.suggestedModels ?? []);
     adminDocs.forEach((d) => {
-      if (toCanonicalFamily(d.category) === fam && d.modelCode.trim()) {
+      if (d.category !== 'General' && toCanonicalFamily(d.category) === fam && d.modelCode.trim()) {
         set.add(d.modelCode.trim());
       }
     });
@@ -203,17 +203,38 @@ export const AdminUploadStudio: React.FC<AdminUploadStudioProps> = ({
         }
       }
       if (!data) {
-        throw new Error(
-          lang === 'ar'
-            ? 'رابط الصفحة لم يتصل بخدمة التحليل (أرجع HTML). افتح رابط التطوير المباشر ثم حدّث الصفحة.'
-            : 'The current page URL returned HTML instead of JSON. Open the live Development URL and refresh.',
-        );
+        let htmlErrMsg: string;
+        if (res.status === 413) {
+          htmlErrMsg =
+            lang === 'ar'
+              ? 'حجم الملف أكبر من الحد المسموح به على السيرفر (413). صغّر حجم الصورة أو ارفع الملف بصيغة أخف.'
+              : 'File is too large for the server proxy (HTTP 413). Compress the image or upload a smaller file.';
+        } else if (res.status === 502 || res.status === 503 || res.status === 504) {
+          htmlErrMsg =
+            lang === 'ar'
+              ? `السيرفر استغرق وقتاً طويلاً أو يعيد التشغيل حالياً (خطأ ${res.status}). انتظر لحظة وأعد المحاولة.`
+              : `The server timed out or is restarting (HTTP ${res.status}). Wait a moment and retry.`;
+        } else if (res.status === 401 || res.status === 403) {
+          htmlErrMsg =
+            lang === 'ar'
+              ? `انتهت جلسة الدخول للرابط أو تم حجب الكوكيز (خطأ ${res.status}). حدّث الصفحة أو استخدم رابط موقعك المباشر.`
+              : `Session expired or cookies were blocked (HTTP ${res.status}). Refresh or open your direct app URL.`;
+        } else {
+          htmlErrMsg =
+            lang === 'ar'
+              ? `الرابط الحالي لم يصل إلى خدمة التحليل الخلفية (أرجع صفحة HTML — كود ${res.status}). تأكد أنك ترفع من رابط موقعك المباشر على Render أو رابط التطوير المباشر بعد عمل Refresh.`
+              : `This URL did not reach the backend API (returned HTML, HTTP ${res.status}). Open the live Web Service or Development URL and refresh.`;
+        }
+        throw new Error(htmlErrMsg);
       }
       if (!res.ok) {
         throw new Error(data?.error || 'Failed to analyze file.');
       }
 
-      const detectedCategory = activePreset?.family || toCanonicalFamily(data.category || 'SCX');
+      const rawCategory = String(data.category || '').trim();
+      const detectedCategory: UploadCategoryId =
+        activePreset?.family ||
+        (rawCategory.toLowerCase() === 'general' ? 'General' : toCanonicalFamily(rawCategory || 'SCX'));
       const detectedDocType = activePreset?.docType || data.docType || 'wiring_diagram';
       const detectedModel = activePreset?.modelCode || String(data.modelCode || '').trim();
       const detectedVariation = activePreset?.variation ?? String(data.variation || '').trim();
@@ -245,13 +266,21 @@ export const AdminUploadStudio: React.FC<AdminUploadStudioProps> = ({
         ),
       );
     } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : 'Extraction error.';
+      const isNetworkErr =
+        /failed to fetch|networkerror|load failed/i.test(rawMsg);
+      const displayMsg = isNetworkErr
+        ? lang === 'ar'
+          ? 'انقطع الاتصال بالسيرفر أثناء تحليل الملف أو انتهت مهلة الطلب. تأكد من الإنترنت أو جرّب إعادة التحليل بعد لحظة (ولو على Render فقد يكون السيرفر يعيد التشغيل أو يصحو من السكون).'
+          : 'Connection to the server was lost or timed out while analyzing the file. Check your internet and retry in a moment.'
+        : rawMsg;
       setQueue((prev) =>
         prev.map((item) =>
           item.localId === localId
             ? {
                 ...item,
                 status: 'error',
-                error: err instanceof Error ? err.message : 'Extraction error.',
+                error: displayMsg,
               }
             : item,
         ),
@@ -813,14 +842,42 @@ export const AdminUploadStudio: React.FC<AdminUploadStudioProps> = ({
       {/* Tab 1: Multi-File Bulk Smart Wiring Upload & Auto-Routing */}
       {tab === 'upload' && (
         <div className="space-y-6">
+          {/* Quick General Excel Preset Strip */}
+          {!activePreset && (
+            <div className="flex flex-wrap items-center justify-between gap-3 bg-white border border-slate-200 rounded-xl px-4 py-3">
+              <div className="text-xs text-slate-600">
+                <strong className="text-slate-900 font-semibold">
+                  {lang === 'ar'
+                    ? 'عايز ترفع ملفات Excel كبيانات عامة لكل المكن؟'
+                    : 'Uploading General Excel data for all equipment?'}
+                </strong>{' '}
+                {lang === 'ar'
+                  ? 'اضغط هنا لتوجيه كل ملف Excel أو PDF ترفعه تحت قسم البيانات العامة (General).'
+                  : 'Click here to route uploaded Excel or PDF files directly under General Data.'}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setActivePreset({ family: 'General', docType: 'datasheet', modelCode: '', variation: '' });
+                  fileInputRef.current?.click();
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1e6b34] text-white text-xs font-medium hover:bg-[#175529] whitespace-nowrap shrink-0"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                {lang === 'ar' ? 'رفع Excel / بيانات عامة' : 'Upload General Excel'}
+              </button>
+            </div>
+          )}
+
           {/* Active Preset Notice */}
           {activePreset && (
             <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-100 border border-slate-200 rounded-lg px-4 py-2.5 text-xs text-slate-700">
               <span>
                 {lang === 'ar' ? 'التوجيه المسبق:' : 'Preset target:'}{' '}
                 <strong className="font-mono text-slate-900" dir="ltr">
-                  {activePreset.family}
-                  {activePreset.modelCode ? ` / ${activePreset.modelCode}` : ''}
+                  {activePreset.family === 'General'
+                    ? formatCategory('General', lang)
+                    : `${activePreset.family}${activePreset.modelCode ? ` / ${activePreset.modelCode}` : ''}`}
                 </strong>
                 {activePreset.docType && ` · ${formatDocType(activePreset.docType, lang)}`}
                 {activePreset.variation && ` · ${formatVariation(activePreset.variation, lang)}`}
@@ -862,7 +919,7 @@ export const AdminUploadStudio: React.FC<AdminUploadStudioProps> = ({
               ref={fileInputRef}
               type="file"
               multiple
-              accept=".png,.jpg,.jpeg,.webp,.pdf,.csv,.tsv,.txt,.md,.json"
+              accept=".png,.jpg,.jpeg,.webp,.pdf,.xlsx,.xls,.xlsm,.csv,.tsv,.txt,.md,.json"
               className="hidden"
               onChange={(e) => {
                 if (e.target.files?.length) {
@@ -1010,12 +1067,12 @@ export const AdminUploadStudio: React.FC<AdminUploadStudioProps> = ({
                               disabled={item.status === 'published'}
                               onChange={(e) =>
                                 updateQueueResult(item.localId, {
-                                  category: e.target.value as EquipmentFamilyId,
+                                  category: e.target.value as UploadCategoryId,
                                 })
                               }
                               className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-md bg-white focus:outline-none focus:border-[#1b2b6e] disabled:bg-slate-50"
                             >
-                              {KB_CATEGORIES.map((c) => (
+                              {UPLOAD_CATEGORIES.map((c) => (
                                 <option key={c} value={c}>
                                   {formatCategory(c, lang)}
                                 </option>
@@ -1303,10 +1360,10 @@ export const AdminUploadStudio: React.FC<AdminUploadStudioProps> = ({
               <span className="text-xs font-medium text-slate-700">{t.fieldCategory}</span>
               <select
                 value={bomCategory}
-                onChange={(e) => setBomCategory(e.target.value as EquipmentFamilyId)}
+                onChange={(e) => setBomCategory(e.target.value as UploadCategoryId)}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:border-[#1b2b6e]"
               >
-                {KB_CATEGORIES.map((c) => (
+                {UPLOAD_CATEGORIES.map((c) => (
                   <option key={c} value={c}>
                     {formatCategory(c, lang)}
                   </option>
@@ -1441,10 +1498,10 @@ export const AdminUploadStudio: React.FC<AdminUploadStudioProps> = ({
               <span className="text-xs font-medium text-slate-700">{t.fieldCategory}</span>
               <select
                 value={noteCategory}
-                onChange={(e) => setNoteCategory(e.target.value as EquipmentFamilyId)}
+                onChange={(e) => setNoteCategory(e.target.value as UploadCategoryId)}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:border-[#1b2b6e]"
               >
-                {KB_CATEGORIES.map((c) => (
+                {UPLOAD_CATEGORIES.map((c) => (
                   <option key={c} value={c}>
                     {formatCategory(c, lang)}
                   </option>

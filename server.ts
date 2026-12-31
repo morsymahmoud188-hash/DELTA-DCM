@@ -7,6 +7,7 @@ import crypto from 'crypto';
 import multer from 'multer';
 import dotenv from 'dotenv';
 import { GoogleGenAI } from '@google/genai';
+import * as XLSX from 'xlsx';
 
 dotenv.config();
 
@@ -30,10 +31,16 @@ app.use(express.json({ limit: '6mb' }));
 
 // Lazily initialized server-side Gemini client so startup never warns/throws before key injection
 let cachedAi: GoogleGenAI | null = null;
+let cachedKey = '';
+function getCleanApiKey(): string {
+  return (process.env.GEMINI_API_KEY || '').trim().replace(/^["']|["']$/g, '');
+}
 function getAiClient(): GoogleGenAI {
-  if (!cachedAi) {
+  const key = getCleanApiKey();
+  if (!cachedAi || cachedKey !== key) {
+    cachedKey = key;
     cachedAi = new GoogleGenAI({
-      apiKey: process.env.GEMINI_API_KEY,
+      apiKey: key,
       httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
     });
   }
@@ -46,6 +53,9 @@ const ALLOWED_EXTENSIONS = new Set([
   '.jpeg',
   '.webp',
   '.pdf',
+  '.xlsx',
+  '.xls',
+  '.xlsm',
   '.csv',
   '.tsv',
   '.txt',
@@ -84,6 +94,9 @@ function getSafeMimeType(fileName: string, providedMime: string): string {
   if (ext === '.jpg' || ext === '.jpeg') return 'image/jpeg';
   if (ext === '.webp') return 'image/webp';
   if (ext === '.pdf') return 'application/pdf';
+  if (ext === '.xlsx') return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  if (ext === '.xls') return 'application/vnd.ms-excel';
+  if (ext === '.xlsm') return 'application/vnd.ms-excel.sheet.macroEnabled.12';
   if (ext === '.csv') return 'text/csv';
   if (ext === '.tsv') return 'text/tab-separated-values';
   if (ext === '.json') return 'application/json';
@@ -107,10 +120,149 @@ app.get('/api/health', (_req, res) => {
   res.json({ ok: true, service: 'Delta DCM AI Technical Support' });
 });
 
+// --- Read-only Firestore REST fallback for active public KB docs & BOM rows ---
+interface FirebasePublicConfig {
+  projectId: string;
+  firestoreDatabaseId: string;
+}
+
+let cachedFirebaseConfig: FirebasePublicConfig | null = null;
+function getFirebasePublicConfig(): FirebasePublicConfig | null {
+  if (cachedFirebaseConfig) return cachedFirebaseConfig;
+  const candidates = [
+    path.resolve(__dirname, 'firebase-applet-config.json'),
+    path.resolve(process.cwd(), 'firebase-applet-config.json'),
+  ];
+  for (const cfgPath of candidates) {
+    try {
+      if (!fs.existsSync(cfgPath)) continue;
+      const raw = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+      if (raw?.projectId && raw?.firestoreDatabaseId) {
+        cachedFirebaseConfig = {
+          projectId: String(raw.projectId),
+          firestoreDatabaseId: String(raw.firestoreDatabaseId),
+        };
+        return cachedFirebaseConfig;
+      }
+    } catch {
+      // Try next candidate
+    }
+  }
+  return null;
+}
+
+function decodeFirestoreValue(value: any): any {
+  if (!value || typeof value !== 'object') return null;
+  if ('stringValue' in value) return String(value.stringValue);
+  if ('integerValue' in value) return Number(value.integerValue);
+  if ('doubleValue' in value) return Number(value.doubleValue);
+  if ('booleanValue' in value) return Boolean(value.booleanValue);
+  if ('nullValue' in value) return null;
+  if ('timestampValue' in value) {
+    const ms = Date.parse(String(value.timestampValue));
+    if (Number.isNaN(ms)) return null;
+    const seconds = Math.floor(ms / 1000);
+    const nanoseconds = (ms - seconds * 1000) * 1_000_000;
+    return { seconds, nanoseconds };
+  }
+  if ('arrayValue' in value) {
+    const vals = value.arrayValue?.values;
+    return Array.isArray(vals) ? vals.map(decodeFirestoreValue) : [];
+  }
+  if ('mapValue' in value) {
+    const fields = value.mapValue?.fields || {};
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(fields)) {
+      out[k] = decodeFirestoreValue(v);
+    }
+    return out;
+  }
+  return null;
+}
+
+function decodeFirestoreDocument(doc: any): Record<string, any> | null {
+  if (!doc?.name || !doc?.fields) return null;
+  const parts = String(doc.name).split('/');
+  const id = parts[parts.length - 1];
+  const obj: Record<string, any> = { id };
+  for (const [key, val] of Object.entries(doc.fields)) {
+    obj[key] = decodeFirestoreValue(val);
+  }
+  return obj;
+}
+
+async function queryActiveCollectionRest(
+  cfg: FirebasePublicConfig,
+  collectionId: 'kb_docs' | 'bom_items',
+  rowLimit: number,
+): Promise<Record<string, any>[]> {
+  const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    cfg.projectId,
+  )}/databases/${encodeURIComponent(cfg.firestoreDatabaseId)}/documents:runQuery`;
+
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      structuredQuery: {
+        from: [{ collectionId }],
+        where: {
+          fieldFilter: {
+            field: { fieldPath: 'status' },
+            op: 'EQUAL',
+            value: { stringValue: 'active' },
+          },
+        },
+        limit: rowLimit,
+      },
+    }),
+    signal: AbortSignal.timeout(10000),
+  });
+
+  if (!response.ok) {
+    throw new Error(`Firestore REST returned HTTP ${response.status} for ${collectionId}`);
+  }
+
+  const rows = (await response.json()) as any[];
+  if (!Array.isArray(rows)) return [];
+  return rows
+    .map((entry) => decodeFirestoreDocument(entry?.document))
+    .filter((doc): doc is Record<string, any> => doc !== null);
+}
+
+app.get('/api/public-kb', async (_req, res) => {
+  try {
+    const cfg = getFirebasePublicConfig();
+    if (!cfg) {
+      res.status(503).json({ error: 'Firebase configuration is unavailable on the server.' });
+      return;
+    }
+    const [rawDocs, rawBom] = await Promise.all([
+      queryActiveCollectionRest(cfg, 'kb_docs', 100),
+      queryActiveCollectionRest(cfg, 'bom_items', 500),
+    ]);
+
+    const docs = rawDocs.sort((a, b) => {
+      const ta = Number(a.updatedAt?.seconds ?? 0);
+      const tb = Number(b.updatedAt?.seconds ?? 0);
+      return tb - ta;
+    });
+    const bomItems = rawBom.sort((a, b) =>
+      String(a.partNumber || '').localeCompare(String(b.partNumber || '')),
+    );
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ docs, bomItems });
+  } catch (err) {
+    console.error('public-kb error:', err);
+    res.status(502).json({ error: 'Unable to fetch active knowledge base records.' });
+  }
+});
+
 // Serve stored uploaded files safely (read-only)
 app.get('/api/files/:fileName', (req, res) => {
   const fileName = req.params.fileName || '';
-  if (!/^[a-zA-Z0-9_\-]+\.(png|jpg|jpeg|webp|pdf|csv|tsv|txt|json|md)$/.test(fileName)) {
+  if (!/^[a-zA-Z0-9_\-]+\.(png|jpg|jpeg|webp|pdf|xlsx|xls|xlsm|csv|tsv|txt|json|md)$/.test(fileName)) {
     res.status(400).json({ error: 'Invalid file identifier.' });
     return;
   }
@@ -126,7 +278,7 @@ app.get('/api/files/:fileName', (req, res) => {
 // Extract structured engineering specs, terminal tables, and BOM rows via Gemini
 app.post('/api/extract-document', upload.single('file'), async (req, res) => {
   try {
-    if (!process.env.GEMINI_API_KEY) {
+    if (!getCleanApiKey()) {
       res.status(500).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
       return;
     }
@@ -143,14 +295,16 @@ app.post('/api/extract-document', upload.single('file'), async (req, res) => {
 
     const isImage = mimeType.startsWith('image/');
     const isPdf = mimeType === 'application/pdf';
+    const isExcel = ['.xlsx', '.xls', '.xlsm'].includes(ext);
     const isText =
-      mimeType.startsWith('text/') ||
-      mimeType === 'application/json' ||
-      ['.csv', '.tsv', '.txt', '.md', '.json'].includes(ext);
+      !isExcel &&
+      (mimeType.startsWith('text/') ||
+        mimeType === 'application/json' ||
+        ['.csv', '.tsv', '.txt', '.md', '.json'].includes(ext));
 
-    if (!isImage && !isPdf && !isText) {
+    if (!isImage && !isPdf && !isExcel && !isText) {
       res.status(400).json({
-        error: 'Supported formats: PNG, JPG, WEBP, PDF, CSV, TSV, TXT, MD, JSON.',
+        error: 'Supported formats: PNG, JPG, WEBP, PDF, XLSX, XLS, XLSM, CSV, TSV, TXT, MD, JSON.',
       });
       return;
     }
@@ -159,18 +313,17 @@ app.post('/api/extract-document', upload.single('file'), async (req, res) => {
       'You are an expert HVAC & BMS/SCX electrical controls engineer for Delta DCM.',
       `Analyze the attached engineering document (filename: "${originalName}").`,
       'AUTO-ROUTING RULES (CRITICAL):',
-      '- Classify "category" STRICTLY as one of the 8 Delta DCM equipment families: "SCX", "CHX", "CHW", "UW", "UX", "Fan Coil Units", "Air Handling Units", or "UCEH" (Headway / الهيد واي). Use both the filename and any title block / schematic header text.',
-      '- Extract the exact "modelCode" ONLY as the clean model number/code (for example, for "SCX-3006" or "SCX 3006 Wiring" return modelCode: "3006"; for "SCX-4006" return "4006"; for other families return the concise unit model code shown in the title block or filename). If multiple models are clearly covered, pick the primary model code.',
-      '- Set "docType" accurately: "wiring_diagram" for electrical schematics/wiring diagrams/terminal layouts, "bom" for Bill of Materials/parts lists, "manual" for manuals/guides, "datasheet" for spec sheets, "note" for field notes.',
-      '- Extract "variation" (configuration variant) when the schematic or filename indicates a condenser/option combination. Look for:',
-      '  * Condenser (كوندنسر / condensing unit / condenser fan)',
-      '  * Hot Gas (هوت جاز / HGV / hot gas bypass / hot gas solenoid)',
-      '  * Crankcase Heater (كرانك كيس هيتر / CCH / oil heater)',
-      '  * Evaporator Fan (مروحة المبخر / evap fan / EF / evaporator blower)',
-      '  Join detected options with " + " in this exact order: "Condenser", "Hot Gas", "Crankcase Heater", "Evaporator Fan" (e.g. "Condenser", "Condenser + Hot Gas", "Condenser + Crankcase Heater", "Condenser + Hot Gas + Crankcase Heater", "Condenser + Hot Gas + Crankcase Heater + Evaporator Fan"). If no variation applies, return "".',
+      '- Classify "category" STRICTLY as one of the 8 Delta DCM equipment families: "SCX", "CHX", "CHW", "UW", "UX", "Fan Coil Units", "Air Handling Units", "UCEH" (Headway / الهيد واي), OR "General" when the file is general multi-model/cross-equipment reference data (such as a general Excel sheet, price/spec comparison, or master catalog). Use both the filename and any sheet names / header text.',
+      '- Extract the exact "modelCode" ONLY as the clean model number/code (for example, for "SCX-3006" or "SCX 3006 Wiring" return modelCode: "3006"; for "SCX-4006" return "4006"). If the file is general data covering multiple models or families, return modelCode: "".',
+      '- Set "docType" accurately: "wiring_diagram" for electrical schematics/wiring diagrams/terminal layouts, "bom" for Bill of Materials/parts lists, "layout" for machine dimensional drawings/general arrangement/footprint/unit layout plans, "manual" for manuals/guides, "datasheet" for spec sheets/general Excel technical data tables, "note" for field notes.',
+      '- Extract "variation" (configuration variant) when the schematic, BOM, or filename indicates a condenser/option combination. Look for:',
+      '  * Condenser Only (كوندنسر فقط / condensing unit / condenser fan with no hot gas and no crankcase heater)',
+      '  * Condenser + Hot Gas (كوندنسر + هوت جاز / HGV / hot gas bypass / hot gas solenoid)',
+      '  * Condenser + Hot Gas + Crankcase Heater (كوندنسر + هوت جاز + كرانك كيس هيتر / CCH / oil heater)',
+      '  Return one of: "Condenser Only", "Condenser + Hot Gas", "Condenser + Hot Gas + Crankcase Heater". If another combination is explicitly printed, join options with " + ". If no variation applies (for example general Excel data, layout, or manual), return "".',
       'TECHNICAL EXTRACTION:',
       'For wiring diagrams: extract EVERY visible controller model, terminal block number, DI/DO/AI/AO mapping, wire color/label, relay/contactor/breaker tag, power supply voltage (e.g. 24VAC, 230VAC, 380V 3Ph), sensors, actuators, valve/damper interlocks, and sequence of operation.',
-      'For Bill of Materials (BOM) files: extract EVERY part number, description, technical specification, manufacturer, quantity, unit, and panel reference tag into bomItems (up to 150 rows).',
+      'For Excel / Bill of Materials (BOM) files: extract EVERY part number, description, technical specification, manufacturer, quantity, unit, and panel reference tag into bomItems (up to 150 rows) if it is a BOM, and summarize all sheets clearly in extractedText.',
       'Return strict JSON matching the schema. Do not invent facts that are not present in the document.',
     ].join('\n');
 
@@ -180,11 +333,11 @@ app.post('/api/extract-document', upload.single('file'), async (req, res) => {
         title: { type: 'string', description: 'Clean concise title for the document.' },
         category: {
           type: 'string',
-          enum: ['SCX', 'CHX', 'CHW', 'UW', 'UX', 'Fan Coil Units', 'Air Handling Units', 'UCEH'],
+          enum: ['SCX', 'CHX', 'CHW', 'UW', 'UX', 'Fan Coil Units', 'Air Handling Units', 'UCEH', 'General'],
         },
         docType: {
           type: 'string',
-          enum: ['wiring_diagram', 'bom', 'manual', 'datasheet', 'note'],
+          enum: ['wiring_diagram', 'bom', 'layout', 'manual', 'datasheet', 'note'],
         },
         modelCode: {
           type: 'string',
@@ -192,7 +345,7 @@ app.post('/api/extract-document', upload.single('file'), async (req, res) => {
         },
         variation: {
           type: 'string',
-          description: 'Optional equipment variation joined with " + ", e.g. "Condenser", "Condenser + Hot Gas", "Condenser + Crankcase Heater", "Condenser + Hot Gas + Crankcase Heater", or with "Evaporator Fan". Empty string if none.',
+          description: 'Optional equipment variation: "Condenser Only", "Condenser + Hot Gas", or "Condenser + Hot Gas + Crankcase Heater". Empty string if none.',
         },
         summary: { type: 'string', description: 'Clear 1-3 sentence technical summary.' },
         tags: {
@@ -252,22 +405,55 @@ app.post('/api/extract-document', upload.single('file'), async (req, res) => {
           text: extractionPrompt,
         },
       ];
+    } else if (isExcel) {
+      const workbook = XLSX.read(file.buffer, { type: 'buffer', cellDates: true });
+      const sheetBlocks: string[] = [];
+      for (const sheetName of workbook.SheetNames.slice(0, 12)) {
+        const sheet = workbook.Sheets[sheetName];
+        if (!sheet) continue;
+        const csv = XLSX.utils.sheet_to_csv(sheet, { blankrows: false }).trim();
+        if (!csv) continue;
+        sheetBlocks.push(`### Sheet: ${sheetName}\n\n${csv}`);
+      }
+      rawTextContent = sheetBlocks.join('\n\n---\n\n');
+      const truncatedForAnalysis = rawTextContent.slice(0, 90000);
+      inputContent = `${extractionPrompt}\n\n--- EXCEL WORKBOOK (${workbook.SheetNames.length} sheet(s): ${workbook.SheetNames.join(', ')}) ---\n${truncatedForAnalysis}`;
     } else {
       rawTextContent = file.buffer.toString('utf8');
       const truncatedForAnalysis = rawTextContent.slice(0, 90000);
       inputContent = `${extractionPrompt}\n\n--- FILE CONTENT ---\n${truncatedForAnalysis}`;
     }
 
-    const interaction = await getAiClient().interactions.create({
-      model: 'gemini-helium',
-      input: inputContent,
-      store: false,
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema,
-      },
-    });
+    const extractModelCandidates = ['gemini-3.5-flash-lite', 'gemini-helium'];
+    let interaction: any = null;
+    let lastExtractErr: unknown = null;
+
+    for (const modelName of extractModelCandidates) {
+      try {
+        interaction = await getAiClient().interactions.create({
+          model: modelName,
+          input: inputContent,
+          store: false,
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema,
+          },
+        });
+        break;
+      } catch (modelErr: any) {
+        lastExtractErr = modelErr;
+        const msg = String(modelErr?.message || '');
+        if (msg.includes('NOT_FOUND') || msg.includes('404')) {
+          continue;
+        }
+        throw modelErr;
+      }
+    }
+
+    if (!interaction) {
+      throw lastExtractErr || new Error('No compatible AI model responded.');
+    }
 
     const jsonStr = (interaction.output_text || '{}').trim();
     let parsed: any = {};
@@ -286,9 +472,9 @@ app.post('/api/extract-document', upload.single('file'), async (req, res) => {
       };
     }
 
-    // For text/CSV/JSON files, preserve full raw text if longer than AI summary
+    // For text/CSV/JSON/Excel files, preserve full raw sheet/text content for AI search
     let finalExtractedText = String(parsed.extractedText || '').trim();
-    if (isText && rawTextContent.trim()) {
+    if ((isText || isExcel) && rawTextContent.trim()) {
       const combined = finalExtractedText
         ? `${finalExtractedText}\n\n---\n### Raw Source Content\n\n${rawTextContent.trim()}`
         : rawTextContent.trim();
@@ -342,7 +528,7 @@ function scoreText(text: string, tokens: string[]): number {
 // Streaming Technical Support Chat Endpoint (SSE)
 app.post('/api/support-chat', async (req, res) => {
   try {
-    if (!process.env.GEMINI_API_KEY) {
+    if (!getCleanApiKey()) {
       res.status(500).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
       return;
     }
@@ -472,10 +658,11 @@ app.post('/api/support-chat', async (req, res) => {
       .filter(Boolean)
       .join('\n');
 
-    // Prepare SSE stream
+    // Prepare SSE stream (disable reverse-proxy buffering on Render/Nginx/Cloudflare)
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders?.();
 
     const sources = rankedDocs
@@ -491,21 +678,51 @@ app.post('/api/support-chat', async (req, res) => {
 
     res.write(`data: ${JSON.stringify({ type: 'sources', sources })}\n\n`);
 
-    const stream = await getAiClient().interactions.create({
-      model: 'gemini-helium',
-      system_instruction: systemInstruction,
-      input: fullPrompt,
-      stream: true,
-      store: false,
-      generation_config: {
-        thinking_level: 'low',
-      },
-    });
+    const chatModelCandidates = ['gemini-3.5-flash-lite', 'gemini-helium'];
+    let stream: any = null;
+    let lastModelErr: unknown = null;
 
+    for (const modelName of chatModelCandidates) {
+      try {
+        stream = await getAiClient().interactions.create({
+          model: modelName,
+          system_instruction: systemInstruction,
+          input: fullPrompt,
+          stream: true,
+          store: false,
+        });
+        break;
+      } catch (modelErr: any) {
+        lastModelErr = modelErr;
+        const msg = String(modelErr?.message || '');
+        if (msg.includes('NOT_FOUND') || msg.includes('404')) {
+          continue;
+        }
+        throw modelErr;
+      }
+    }
+
+    if (!stream) {
+      throw lastModelErr || new Error('No compatible AI model responded.');
+    }
+
+    let emittedAnyText = false;
     for await (const event of stream) {
       if (event.event_type === 'step.delta' && event.delta.type === 'text' && event.delta.text) {
+        emittedAnyText = true;
         res.write(`data: ${JSON.stringify({ type: 'delta', text: event.delta.text })}\n\n`);
       }
+    }
+
+    if (!emittedAnyText) {
+      res.write(
+        `data: ${JSON.stringify({
+          type: 'error',
+          error: 'No response was returned by the AI model. Please verify GEMINI_API_KEY and try again.',
+        })}\n\n`,
+      );
+      res.end();
+      return;
     }
 
     res.write(`data: ${JSON.stringify({ type: 'done' })}\n\n`);

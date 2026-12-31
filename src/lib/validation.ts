@@ -47,6 +47,7 @@ const VALID_CATEGORIES = new Set<KbCategory>([
 const VALID_DOC_TYPES = new Set<KbDocType>([
   'wiring_diagram',
   'bom',
+  'layout',
   'manual',
   'datasheet',
   'note',
@@ -75,7 +76,13 @@ export function normalizeVariation(value: unknown): string {
 
   for (const tok of tokens) {
     const lower = tok.toLowerCase();
-    if (lower === 'condenser' || lower === 'كوندنسر') {
+    if (
+      lower === 'condenser' ||
+      lower === 'condenser only' ||
+      lower === 'only condenser' ||
+      lower === 'كوندنسر' ||
+      lower === 'كوندنسر فقط'
+    ) {
       hasCondenser = true;
     } else if (
       lower === 'hot gas' ||
@@ -107,6 +114,9 @@ export function normalizeVariation(value: unknown): string {
   }
 
   if (allRecognized && (hasCondenser || hasHotGas || hasCch || hasEvapFan)) {
+    if (hasCondenser && !hasHotGas && !hasCch && !hasEvapFan) {
+      return 'Condenser Only';
+    }
     const parts: string[] = [];
     if (hasCondenser) parts.push('Condenser');
     if (hasHotGas) parts.push('Hot Gas');
@@ -162,6 +172,17 @@ export function normalizeDocType(value: unknown): KbDocType {
   const lower = String(value ?? '').toLowerCase();
   if (lower.includes('wir') || lower.includes('diag')) return 'wiring_diagram';
   if (lower.includes('bom') || lower.includes('bill')) return 'bom';
+  if (
+    lower.includes('layout') ||
+    lower.includes('footprint') ||
+    lower.includes('dimension') ||
+    lower.includes('لي أوت') ||
+    lower.includes('لي اوت') ||
+    lower.includes('ابعاد') ||
+    lower.includes('أبعاد')
+  ) {
+    return 'layout';
+  }
   if (lower.includes('manual') || lower.includes('guide')) return 'manual';
   if (lower.includes('data') || lower.includes('spec')) return 'datasheet';
   return 'note';

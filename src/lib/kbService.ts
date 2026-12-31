@@ -10,7 +10,7 @@ import {
   updateDoc,
   where,
   writeBatch,
-} from 'firebase/firestore';
+} from 'firebase/firestore/lite';
 import { db, handleFirestoreError, OperationType } from './firebase';
 import {
   generateSafeId,
@@ -22,6 +22,28 @@ import type { BomItem, ExtractedBomDraft, KbCategory, KbDoc, KbDocType, KbStatus
 
 const KB_COLLECTION = 'kb_docs';
 const BOM_COLLECTION = 'bom_items';
+
+export async function fetchPublicKb(): Promise<{ docs: KbDoc[]; bomItems: BomItem[] }> {
+  const res = await fetch('/api/public-kb', {
+    method: 'GET',
+    headers: { Accept: 'application/json' },
+  });
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}`);
+  }
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    throw new Error('Unexpected response format from /api/public-kb');
+  }
+  const data = (await res.json()) as { docs?: unknown; bomItems?: unknown };
+  if (!Array.isArray(data?.docs) || !Array.isArray(data?.bomItems)) {
+    throw new Error('Invalid payload from /api/public-kb');
+  }
+  return {
+    docs: data.docs as KbDoc[],
+    bomItems: data.bomItems as BomItem[],
+  };
+}
 
 export async function listActiveKbDocs(): Promise<KbDoc[]> {
   try {

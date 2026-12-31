@@ -25,6 +25,11 @@ export const DocViewerModal: React.FC<DocViewerModalProps> = ({
   const linkedBom = bomItems.filter((item) => item.docId === doc.id);
   const isImage = doc.mimeType.startsWith('image/') && Boolean(doc.fileUrl);
   const isPdf = doc.mimeType === 'application/pdf' && Boolean(doc.fileUrl);
+  const isSpreadsheet =
+    Boolean(doc.fileUrl) &&
+    (/\.(xlsx|xls|xlsm|csv|tsv)$/i.test(doc.sourceFileName) ||
+      doc.mimeType.includes('spreadsheet') ||
+      doc.mimeType.includes('excel'));
 
   return (
     <div
@@ -92,6 +97,25 @@ export const DocViewerModal: React.FC<DocViewerModalProps> = ({
         <div className="flex-1 overflow-y-auto px-6 py-5 space-y-6">
           {doc.summary && (
             <p className="text-sm leading-relaxed text-slate-700 dir-auto">{doc.summary}</p>
+          )}
+
+          {/* Direct download bar for Excel / Spreadsheet files */}
+          {isSpreadsheet && (
+            <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border border-slate-200 rounded-lg bg-slate-50">
+              <span className="text-xs font-medium text-slate-700 truncate dir-auto">
+                {doc.sourceFileName}
+              </span>
+              <a
+                href={doc.fileUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                download={doc.sourceFileName}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#1e6b34] text-white text-xs font-medium hover:bg-[#175529] whitespace-nowrap"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                {lang === 'ar' ? 'تحميل ملف Excel الأصلي' : 'Download Original File'}
+              </a>
+            </div>
           )}
 
           {/* Source file preview for images / PDFs */}

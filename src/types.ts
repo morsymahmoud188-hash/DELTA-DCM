@@ -43,7 +43,23 @@ export const EQUIPMENT_FAMILIES: EquipmentFamilyMeta[] = [
     subtitleEn: 'Controllers & Automation Series',
     subtitleAr: 'سلسلة وحدات SCX والتحكم',
     shortCode: 'SCX',
-    suggestedModels: ['3006', '4006'],
+    suggestedModels: [
+      '656',
+      '906',
+      '1006',
+      '1206',
+      '1406',
+      '1806',
+      '2006',
+      '2406',
+      '3006',
+      '4006',
+      '4806',
+      '6006',
+      '8006',
+      '10006',
+      '12006',
+    ],
   },
   {
     id: 'CHX',
@@ -112,9 +128,25 @@ export const EQUIPMENT_FAMILIES: EquipmentFamilyMeta[] = [
 
 export const KB_CATEGORIES: EquipmentFamilyId[] = EQUIPMENT_FAMILIES.map((f) => f.id);
 
+export type UploadCategoryId = EquipmentFamilyId | 'General';
+
+export const UPLOAD_CATEGORIES: UploadCategoryId[] = [...KB_CATEGORIES, 'General'];
+
+/** SCX models sharing identical wiring diagrams while keeping separate per-model BOMs and Layouts */
+export const SCX_SHARED_WIRING_GROUPS: string[][] = [
+  ['656', '906', '1006', '1206'],
+  ['1406', '1806', '2006'],
+  ['2406', '3006'],
+  ['4006'],
+  ['4806', '6006'],
+  ['8006'],
+  ['10006', '12006'],
+];
+
 export type KbDocType =
   | 'wiring_diagram'
   | 'bom'
+  | 'layout'
   | 'manual'
   | 'datasheet'
   | 'note';
@@ -124,6 +156,7 @@ export type KbStatus = 'active' | 'archived';
 export const KB_DOC_TYPES: { value: KbDocType; labelEn: string; labelAr: string }[] = [
   { value: 'bom', labelEn: 'Bill of Materials', labelAr: 'Bill of Materials (جدول الكميات)' },
   { value: 'wiring_diagram', labelEn: 'Wiring Diagram', labelAr: 'Wiring Diagram (مخطط التوصيل)' },
+  { value: 'layout', labelEn: 'Machine Layout', labelAr: 'Layout (اللي أوت وأبعاد الوحدة)' },
   { value: 'manual', labelEn: 'Technical Manual', labelAr: 'كتيب فني (Manual)' },
   { value: 'datasheet', labelEn: 'Datasheet / Spec', labelAr: 'مواصفات فنية (Datasheet)' },
   { value: 'note', labelEn: 'Field Note / FAQ', labelAr: 'ملاحظة هندسية / أعطال' },
@@ -137,49 +170,24 @@ export interface VariationPreset {
 
 export const VARIATION_PRESETS: VariationPreset[] = [
   {
-    value: 'Condenser',
-    labelEn: 'Condenser',
-    labelAr: 'كوندنسر',
+    value: 'Condenser Only',
+    labelEn: 'Condenser Only',
+    labelAr: 'Condenser Only (كوندنسر فقط)',
   },
   {
     value: 'Condenser + Hot Gas',
     labelEn: 'Condenser + Hot Gas',
-    labelAr: 'كوندنسر + هوت جاز',
-  },
-  {
-    value: 'Condenser + Crankcase Heater',
-    labelEn: 'Condenser + Crankcase Heater',
-    labelAr: 'كوندنسر + كرانك كيس هيتر',
+    labelAr: 'Condenser + Hot Gas (كوندنسر + هوت جاز)',
   },
   {
     value: 'Condenser + Hot Gas + Crankcase Heater',
     labelEn: 'Condenser + Hot Gas + Crankcase Heater',
-    labelAr: 'كوندنسر + هوت جاز + كرانك كيس هيتر',
-  },
-  {
-    value: 'Condenser + Evaporator Fan',
-    labelEn: 'Condenser + Evaporator Fan',
-    labelAr: 'كوندنسر + مروحة المبخر',
-  },
-  {
-    value: 'Condenser + Hot Gas + Evaporator Fan',
-    labelEn: 'Condenser + Hot Gas + Evaporator Fan',
-    labelAr: 'كوندنسر + هوت جاز + مروحة المبخر',
-  },
-  {
-    value: 'Condenser + Crankcase Heater + Evaporator Fan',
-    labelEn: 'Condenser + Crankcase Heater + Evaporator Fan',
-    labelAr: 'كوندنسر + كرانك كيس هيتر + مروحة المبخر',
-  },
-  {
-    value: 'Condenser + Hot Gas + Crankcase Heater + Evaporator Fan',
-    labelEn: 'Condenser + Hot Gas + Crankcase Heater + Evaporator Fan',
-    labelAr: 'كوندنسر + هوت جاز + كرانك كيس هيتر + مروحة المبخر',
+    labelAr: 'Condenser + Hot Gas + Crankcase Heater (كوندنسر + هوت جاز + كرانك كيس هيتر)',
   },
 ];
 
 export interface UploadPreset {
-  family: EquipmentFamilyId;
+  family: UploadCategoryId;
   modelCode?: string;
   docType?: KbDocType;
   variation?: string;
@@ -234,7 +242,7 @@ export interface ExtractedBomDraft {
 
 export interface ExtractionResult {
   title: string;
-  category: EquipmentFamilyId;
+  category: UploadCategoryId;
   docType: KbDocType;
   modelCode: string;
   variation: string;
@@ -266,6 +274,6 @@ export interface ChatMessage {
 
 export type AppView = 'equipment' | 'support' | 'admin';
 
-export type ModelSubTab = 'bom' | 'wiring' | 'manuals' | 'ask';
+export type ModelSubTab = 'bom' | 'wiring' | 'layout' | 'manuals' | 'ask';
 
 export type UiLang = 'ar' | 'en';

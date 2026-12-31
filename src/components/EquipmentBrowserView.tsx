@@ -11,6 +11,7 @@ import {
   Download,
   FileCode2,
   FileText,
+  LayoutGrid,
   MessageSquare,
   Search,
   Square,
@@ -19,6 +20,7 @@ import {
 } from 'lucide-react';
 import {
   EQUIPMENT_FAMILIES,
+  SCX_SHARED_WIRING_GROUPS,
   VARIATION_PRESETS,
   type BomItem,
   type ChatMessage,
@@ -90,18 +92,28 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
     });
 
     docs.forEach((d) => {
+      if (d.category === 'General') return;
       const fam = toCanonicalFamily(d.category);
       const entry = map.get(fam);
       if (!entry) return;
       entry.docs.push(d);
       const m = d.modelCode.trim();
-      if (m) entry.models.add(m);
+      if (!m) return;
+      // Do not spawn combined SCX range cards (like 656~1206 or 2406&3006); keep individual models instead
+      const isCombinedScx = fam === 'SCX' && /[~\-&,/]/.test(m);
+      if (!isCombinedScx) {
+        entry.models.add(m);
+      }
     });
 
     const docToFam = new Map<string, EquipmentFamilyId>();
-    docs.forEach((d) => docToFam.set(d.id, toCanonicalFamily(d.category)));
+    docs.forEach((d) => {
+      if (d.category === 'General') return;
+      docToFam.set(d.id, toCanonicalFamily(d.category));
+    });
 
     bomItems.forEach((b) => {
+      if (b.category === 'General') return;
       const fam = docToFam.get(b.docId) ?? toCanonicalFamily(b.category);
       const entry = map.get(fam);
       if (entry) entry.bomCount += 1;
@@ -109,6 +121,46 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
 
     return map;
   }, [docs, bomItems]);
+
+  const generalDocs = useMemo(
+    () => docs.filter((d) => d.category === 'General'),
+    [docs],
+  );
+
+  /** Finds the shared wiring sibling group for an individual SCX model code */
+  const getScxSiblingGroup = (modelCode: string): string[] => {
+    const clean = modelCode.trim();
+    return SCX_SHARED_WIRING_GROUPS.find((grp) => grp.includes(clean)) ?? [clean];
+  };
+
+  /** True if a document belongs to a model (strict for BOM/Layout/Manuals; shared across SCX group for wiring_diagram) */
+  const docMatchesModel = (
+    fam: EquipmentFamilyId,
+    targetModel: string,
+    doc: KbDoc,
+    purpose: 'exact' | 'wiring' | 'any',
+  ): boolean => {
+    const docModel = doc.modelCode.trim().toLowerCase();
+    const tModel = targetModel.trim().toLowerCase();
+    if (!tModel) return false;
+    if (docModel === tModel) return true;
+
+    const allowShared =
+      fam === 'SCX' && doc.docType === 'wiring_diagram' && (purpose === 'wiring' || purpose === 'any');
+    if (!allowShared) return false;
+
+    const siblings = getScxSiblingGroup(targetModel);
+    if (siblings.length <= 1) return false;
+
+    // Match explicit combined modelCodes (e.g. "656~1206", "1406-1806-2006", "2406&3006", "4806 & 6006")
+    const haystack = `${doc.modelCode} ${doc.title}`.toLowerCase();
+    return siblings.some((sib) => new RegExp(`\\b${sib}\\b`).test(haystack));
+  };
+
+  /** True if a doc is a BOM/Layout/Manual directly assigned to an exact individual model */
+  const isModelOwnedDoc = (fam: EquipmentFamilyId, targetModel: string, doc: KbDoc): boolean => {
+    return docMatchesModel(fam, targetModel, doc, 'exact');
+  };
 
   // Models inside currently selected family
   const modelsInFamily = useMemo(() => {
@@ -125,25 +177,32 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
     const uncategorizedDocs = entry.docs.filter((d) => !d.modelCode.trim());
 
     const list = modelNames.map((modelCode) => {
-      const mDocs = entry.docs.filter(
-        (d) => d.modelCode.trim().toLowerCase() === modelCode.toLowerCase(),
+      const exactDocs = entry.docs.filter((d) => isModelOwnedDoc(selectedFamily, modelCode, d));
+      const wiringMatches = entry.docs.filter(
+        (d) => d.docType === 'wiring_diagram' && docMatchesModel(selectedFamily, modelCode, d, 'wiring'),
       );
-      const docIds = new Set(mDocs.map((d) => d.id));
-      const mBomCount = bomItems.filter((b) => docIds.has(b.docId)).length;
-      const wiringCount = mDocs.filter((d) => d.docType === 'wiring_diagram').length;
-      const manualsCount = mDocs.filter(
+      const exactDocIds = new Set(exactDocs.map((d) => d.id));
+      const mBomCount = bomItems.filter((b) => exactDocIds.has(b.docId)).length;
+      const wiringCount = wiringMatches.length;
+      const layoutCount = exactDocs.filter((d) => d.docType === 'layout').length;
+      const manualsCount = exactDocs.filter(
         (d) => d.docType === 'manual' || d.docType === 'datasheet' || d.docType === 'note',
       ).length;
-      const bomDocsCount = mDocs.filter((d) => d.docType === 'bom').length;
+      const bomDocsCount = exactDocs.filter((d) => d.docType === 'bom').length;
+      const siblings = selectedFamily === 'SCX' ? getScxSiblingGroup(modelCode) : [];
+      const sharedWithLabel =
+        siblings.length > 1 ? siblings.filter((s) => s !== modelCode).join(', ') : '';
 
       return {
         modelCode,
         isGeneral: false,
-        docsCount: mDocs.length,
+        docsCount: new Set([...exactDocs.map((d) => d.id), ...wiringMatches.map((d) => d.id)]).size,
         bomCount: mBomCount,
         bomDocsCount,
         wiringCount,
+        layoutCount,
         manualsCount,
+        sharedWithLabel,
       };
     });
 
@@ -156,9 +215,11 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
         bomCount: bomItems.filter((b) => docIds.has(b.docId)).length,
         bomDocsCount: uncategorizedDocs.filter((d) => d.docType === 'bom').length,
         wiringCount: uncategorizedDocs.filter((d) => d.docType === 'wiring_diagram').length,
+        layoutCount: uncategorizedDocs.filter((d) => d.docType === 'layout').length,
         manualsCount: uncategorizedDocs.filter(
           (d) => d.docType === 'manual' || d.docType === 'datasheet' || d.docType === 'note',
         ).length,
+        sharedWithLabel: '',
       });
     }
 
@@ -167,6 +228,18 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
   }, [selectedFamily, familyMeta, statsByFamily, bomItems, searchTerm, lang]);
 
   // Scoped docs & BOM items inside Level 3 (selectedFamily -> selectedModel)
+  const modelExactDocs = useMemo(() => {
+    if (!selectedFamily || !selectedModel) return [];
+    const entry = statsByFamily.get(selectedFamily);
+    if (!entry) return [];
+    const isGeneralLabel =
+      selectedModel === 'General' || selectedModel === 'عام (بدون موديل محدد)';
+    if (isGeneralLabel) {
+      return entry.docs.filter((d) => !d.modelCode.trim());
+    }
+    return entry.docs.filter((d) => isModelOwnedDoc(selectedFamily, selectedModel, d));
+  }, [selectedFamily, selectedModel, statsByFamily]);
+
   const modelDocs = useMemo(() => {
     if (!selectedFamily || !selectedModel) return [];
     const entry = statsByFamily.get(selectedFamily);
@@ -176,62 +249,137 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
     if (isGeneralLabel) {
       return entry.docs.filter((d) => !d.modelCode.trim());
     }
-    return entry.docs.filter(
-      (d) => d.modelCode.trim().toLowerCase() === selectedModel.toLowerCase(),
-    );
+    return entry.docs.filter((d) => docMatchesModel(selectedFamily, selectedModel, d, 'any'));
   }, [selectedFamily, selectedModel, statsByFamily]);
 
-  const modelDocIds = useMemo(() => new Set(modelDocs.map((d) => d.id)), [modelDocs]);
+  // Strict per-model BOM doc IDs (never share BOM across SCX sibling models!)
+  const modelBomDocIds = useMemo(() => new Set(modelExactDocs.map((d) => d.id)), [modelExactDocs]);
+
+  const docById = useMemo(() => {
+    const map = new Map<string, KbDoc>();
+    modelDocs.forEach((d) => map.set(d.id, d));
+    return map;
+  }, [modelDocs]);
+
+  const toCanonicalVariationKey = (raw: string | undefined, docType?: KbDocType): string => {
+    const clean = String(raw || '').trim();
+    if (!clean) {
+      // Unspecified standard wiring schematics belong to Condenser Only
+      return docType === 'wiring_diagram' ? 'Condenser Only' : '';
+    }
+    const lower = clean.toLowerCase();
+    if (lower.includes('hot gas') && (lower.includes('crankcase') || lower.includes('cch'))) {
+      return 'Condenser + Hot Gas + Crankcase Heater';
+    }
+    if (lower.includes('hot gas') || lower.includes('hgv')) {
+      return 'Condenser + Hot Gas';
+    }
+    if (lower === 'condenser' || lower === 'condenser only' || lower.includes('condenser + evaporator')) {
+      return 'Condenser Only';
+    }
+    const match = VARIATION_PRESETS.find((p) => p.value.toLowerCase() === lower);
+    return match ? match.value : clean;
+  };
 
   const modelBomItems = useMemo(() => {
     const q = bomSearch.trim().toLowerCase();
     return bomItems
-      .filter((b) => modelDocIds.has(b.docId))
+      .filter((b) => modelBomDocIds.has(b.docId))
       .filter((b) => {
         if (!q) return true;
         return `${b.partNumber} ${b.description} ${b.specification} ${b.manufacturer} ${b.referenceTag}`
           .toLowerCase()
           .includes(q);
       });
-  }, [bomItems, modelDocIds, bomSearch]);
+  }, [bomItems, modelBomDocIds, bomSearch]);
 
   const wiringDocs = useMemo(
     () => modelDocs.filter((d) => d.docType === 'wiring_diagram'),
     [modelDocs],
   );
+  const layoutDocs = useMemo(
+    () => modelExactDocs.filter((d) => d.docType === 'layout'),
+    [modelExactDocs],
+  );
   const manualDocs = useMemo(
     () =>
-      modelDocs.filter(
+      modelExactDocs.filter(
         (d) => d.docType === 'manual' || d.docType === 'datasheet' || d.docType === 'note',
       ),
-    [modelDocs],
+    [modelExactDocs],
   );
 
-  // Group wiring diagrams by variation (keeping standard preset order first, then custom, then unspecified)
+  // Ordered list of variation keys: always the 3 core variations + any custom/unassigned found in docs
+  const allVariationKeys = useMemo(() => {
+    const core = VARIATION_PRESETS.map((p) => p.value);
+    const extras = new Set<string>();
+    let hasUnassigned = false;
+    modelDocs.forEach((d) => {
+      if (d.docType !== 'bom' && d.docType !== 'wiring_diagram') return;
+      if (d.docType === 'bom' && !modelBomDocIds.has(d.id)) return;
+      const k = toCanonicalVariationKey(d.variation, d.docType);
+      if (!k) {
+        hasUnassigned = true;
+      } else if (!core.includes(k)) {
+        extras.add(k);
+      }
+    });
+    const list = [...core, ...Array.from(extras).sort((a, b) => a.localeCompare(b))];
+    if (hasUnassigned) list.push('');
+    return list;
+  }, [modelDocs, modelBomDocIds]);
+
+  // Separate BOM items strictly per variation
+  const bomGroups = useMemo(() => {
+    const map = new Map<string, { items: BomItem[]; docs: KbDoc[] }>();
+    allVariationKeys.forEach((k) => map.set(k, { items: [], docs: [] }));
+
+    modelExactDocs
+      .filter((d) => d.docType === 'bom')
+      .forEach((d) => {
+        const k = toCanonicalVariationKey(d.variation, d.docType);
+        const entry = map.get(k) ?? { items: [], docs: [] };
+        entry.docs.push(d);
+        map.set(k, entry);
+      });
+
+    modelBomItems.forEach((item) => {
+      const parentDoc = docById.get(item.docId);
+      const k = toCanonicalVariationKey(parentDoc?.variation, parentDoc?.docType);
+      const entry = map.get(k) ?? { items: [], docs: [] };
+      entry.items.push(item);
+      map.set(k, entry);
+    });
+
+    return allVariationKeys.map((key) => ({
+      key,
+      items: map.get(key)?.items ?? [],
+      docs: map.get(key)?.docs ?? [],
+    }));
+  }, [allVariationKeys, modelExactDocs, modelBomItems, docById]);
+
+  const visibleBomGroups = useMemo(() => {
+    if (selectedVariation === '__all__') {
+      const populated = bomGroups.filter((g) => g.items.length > 0 || g.docs.length > 0);
+      return populated.length > 0 ? bomGroups : [];
+    }
+    return bomGroups.filter((g) => g.key === selectedVariation);
+  }, [bomGroups, selectedVariation]);
+
+  // Group wiring diagrams strictly per variation
   const wiringGroups = useMemo(() => {
     const map = new Map<string, KbDoc[]>();
+    allVariationKeys.forEach((k) => map.set(k, []));
     wiringDocs.forEach((doc) => {
-      const key = String(doc.variation || '').trim();
+      const key = toCanonicalVariationKey(doc.variation, doc.docType);
       const existing = map.get(key) ?? [];
       existing.push(doc);
       map.set(key, existing);
     });
-    const presetOrder = new Map<string, number>(
-      VARIATION_PRESETS.map((p, idx) => [p.value.toLowerCase(), idx]),
-    );
-    return Array.from(map.entries())
-      .map(([key, items]) => ({ key, items }))
-      .sort((a, b) => {
-        if (!a.key && b.key) return 1;
-        if (a.key && !b.key) return -1;
-        const ia = presetOrder.get(a.key.toLowerCase());
-        const ib = presetOrder.get(b.key.toLowerCase());
-        if (ia !== undefined && ib !== undefined) return ia - ib;
-        if (ia !== undefined) return -1;
-        if (ib !== undefined) return 1;
-        return a.key.localeCompare(b.key);
-      });
-  }, [wiringDocs]);
+    return allVariationKeys
+      .map((key) => ({ key, items: map.get(key) ?? [] }))
+      .filter((g) => g.items.length > 0 || selectedVariation === g.key);
+  }, [allVariationKeys, wiringDocs, selectedVariation]);
 
   const visibleWiringGroups = useMemo(() => {
     if (selectedVariation === '__all__') return wiringGroups;
@@ -254,13 +402,16 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
     setChatMessages([]);
   };
 
-  const handleExportModelBom = () => {
-    const csv = exportBomToCsv(modelBomItems);
+  const handleExportBomGroup = (items: BomItem[], suffix: string) => {
+    const csv = exportBomToCsv(items);
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `delta-dcm-${selectedFamily}-${selectedModel}-bom.csv`.replace(/\s+/g, '-');
+    const cleanSuffix = suffix ? `-${suffix}` : '';
+    a.download = `delta-dcm-${selectedFamily}-${selectedModel}${cleanSuffix}-bom.csv`
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]+/g, '-');
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -296,10 +447,8 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
           question,
           history: chatMessages.slice(-6).map((m) => ({ role: m.role, content: m.content })),
           categoryFilter: selectedFamily,
-          modelFilter:
-            selectedModel === 'General' || selectedModel === 'عام (بدون موديل محدد)'
-              ? ''
-              : selectedModel,
+          // docs & bomItems are already strictly scoped to this model (plus shared SCX wiring diagrams)
+          modelFilter: '',
           docs: modelDocs.map((d) => ({
             id: d.id,
             title: d.title,
@@ -326,7 +475,28 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
         }),
       });
 
-      if (!res.ok) throw new Error('Unable to reach AI technical support service.');
+      if (!res.ok) {
+        let errMessage = 'Unable to reach AI technical support service.';
+        const ct = res.headers.get('content-type') || '';
+        if (ct.includes('application/json')) {
+          try {
+            const errJson = await res.json();
+            if (errJson?.error) errMessage = errJson.error;
+          } catch {
+            // ignore
+          }
+        }
+        throw new Error(errMessage);
+      }
+      const resCt = res.headers.get('content-type') || '';
+      if (resCt.includes('text/html')) {
+        throw new Error(
+          lang === 'ar'
+            ? 'السيرفر أرجع صفحة HTML بدلاً من رد الذكاء الاصطناعي. تأكد من تشغيل الخادم ومتغير GEMINI_API_KEY.'
+            : 'Server returned HTML instead of an AI response stream. Verify the server and GEMINI_API_KEY.',
+        );
+      }
+
       const reader = res.body?.getReader();
       if (!reader) throw new Error('Streaming unavailable.');
 
@@ -344,25 +514,47 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
         for (const evt of events) {
           const line = evt.trim();
           if (!line.startsWith('data:')) continue;
-          const payload = JSON.parse(line.slice(5).trim());
-          if (payload.type === 'sources' && Array.isArray(payload.sources)) {
-            sources = payload.sources;
-            setChatMessages((prev) =>
-              prev.map((m) => (m.id === assistantId ? { ...m, sources } : m)),
-            );
-          } else if (payload.type === 'delta' && typeof payload.text === 'string') {
-            acc += payload.text;
-            setChatMessages((prev) =>
-              prev.map((m) => (m.id === assistantId ? { ...m, content: acc, sources } : m)),
-            );
-          } else if (payload.type === 'error') {
-            throw new Error(payload.error || 'Error generating answer.');
+          const payloadStr = line.slice(5).trim();
+          if (!payloadStr) continue;
+          try {
+            const payload = JSON.parse(payloadStr);
+            if (payload.type === 'sources' && Array.isArray(payload.sources)) {
+              sources = payload.sources;
+              setChatMessages((prev) =>
+                prev.map((m) => (m.id === assistantId ? { ...m, sources } : m)),
+              );
+            } else if (payload.type === 'delta' && typeof payload.text === 'string') {
+              acc += payload.text;
+              setChatMessages((prev) =>
+                prev.map((m) => (m.id === assistantId ? { ...m, content: acc, sources } : m)),
+              );
+            } else if (payload.type === 'error') {
+              throw new Error(payload.error || 'Error generating answer.');
+            }
+          } catch (innerErr) {
+            if (innerErr instanceof SyntaxError) continue;
+            throw innerErr;
           }
         }
       }
+
+      if (!acc.trim()) {
+        throw new Error(
+          lang === 'ar'
+            ? 'لم يصل رد من نموذج الذكاء الاصطناعي. تحقق من إعداد GEMINI_API_KEY في الاستضافة ثم أعد المحاولة.'
+            : 'No response was received from the AI model. Verify GEMINI_API_KEY in hosting settings and try again.',
+        );
+      }
     } catch (err) {
       if ((err as Error)?.name !== 'AbortError') {
-        const msg = err instanceof Error ? err.message : 'Unexpected error.';
+        const rawMsg = err instanceof Error ? err.message : 'Unexpected error.';
+        const isNetworkErr =
+          /failed to fetch|networkerror|load failed/i.test(rawMsg);
+        const msg = isNetworkErr
+          ? lang === 'ar'
+            ? 'تعذّر الاتصال بالسيرفر لإرسال السؤال (انقطع الاتصال أو السيرفر يعيد التشغيل). تأكد من الإنترنت ثم أعد المحاولة بعد لحظة.'
+            : 'Could not reach the server to send your question. Check your connection and try again in a moment.'
+          : rawMsg;
         setChatMessages((prev) =>
           prev.map((m) => (m.id === assistantId ? { ...m, content: msg, error: true } : m)),
         );
@@ -483,6 +675,74 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
             })}
           </div>
         )}
+
+        {/* General Equipment Reference Data (Excel Sheets & Cross-Model Docs) */}
+        {!loadingDb && (generalDocs.length > 0 || isAdmin) && (
+          <section className="space-y-4 pt-2">
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-2 border-b border-slate-200">
+              <div>
+                <h2 className="text-base font-bold text-[#1b2b6e]">
+                  {lang === 'ar' ? 'بيانات عامة للمكن (General Data / Excel)' : 'General Equipment Data (Excel & Reference)'}
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {lang === 'ar'
+                    ? 'جداول Excel ومستندات مرجعية عامة تشمل كل الموديلات وتُستخدم مباشرة في إجابات الدعم الذكي.'
+                    : 'General Excel workbooks and cross-model reference docs used directly in AI support answers.'}
+                </p>
+              </div>
+
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUploadInto({ family: 'General', docType: 'datasheet', modelCode: '', variation: '' })
+                  }
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1e6b34] text-white text-xs font-medium hover:bg-[#175529] whitespace-nowrap shrink-0"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  {lang === 'ar' ? 'رفع Excel / بيانات عامة' : 'Upload General Excel'}
+                </button>
+              )}
+            </div>
+
+            {generalDocs.length === 0 ? (
+              <div className="bg-white border border-slate-200 rounded-xl px-5 py-6 text-center text-xs text-slate-500">
+                {lang === 'ar'
+                  ? 'لا توجد ملفات عامة مرفوعة بعد. استخدم زر "رفع Excel / بيانات عامة" لإضافة شيتات الإكسيل أو الكتالوجات العامة.'
+                  : 'No general data files uploaded yet. Use "Upload General Excel" to add reference workbooks.'}
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {generalDocs.map((doc) => (
+                  <article
+                    key={doc.id}
+                    className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between gap-3 hover:border-slate-300 transition-colors"
+                  >
+                    <div>
+                      <p className="text-xs text-[#1e6b34] font-medium mb-1">
+                        {formatDocType(doc.docType, lang)}
+                        {doc.sourceFileName ? ` · ${doc.sourceFileName}` : ''}
+                      </p>
+                      <h3 className="text-sm font-semibold text-slate-900 mb-1 dir-auto">
+                        {doc.title}
+                      </h3>
+                      <p className="text-xs text-slate-600 line-clamp-2 dir-auto">
+                        {doc.summary || doc.extractedText.slice(0, 140)}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onSelectDoc(doc)}
+                      className="text-xs font-medium text-[#1b2b6e] hover:underline text-start"
+                    >
+                      {t.viewDetails}
+                    </button>
+                  </article>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
       </div>
     );
   }
@@ -575,6 +835,13 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
                     <h2 className="text-xl font-bold font-mono text-slate-900" dir="ltr">
                       {m.modelCode}
                     </h2>
+                    {m.sharedWithLabel && (
+                      <p className="text-[11px] text-slate-500 mt-1" dir="auto">
+                        {lang === 'ar'
+                          ? `نفس Wiring مع: ${m.sharedWithLabel} (BOM منفصل)`
+                          : `Shared wiring with ${m.sharedWithLabel} (separate BOM)`}
+                      </p>
+                    )}
                   </div>
                   <Chevron className="w-4 h-4 text-slate-400 group-hover:text-sky-700 mt-1" />
                 </div>
@@ -589,6 +856,10 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
                   </span>
                   <span aria-hidden="true">·</span>
                   <span>
+                    <strong className="text-slate-800">{m.layoutCount}</strong> Layout
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span>
                     <strong className="text-slate-800">{m.manualsCount}</strong> Manuals
                   </span>
                 </div>
@@ -600,7 +871,7 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
     );
   }
 
-  // --- LEVEL 3: Inside Specific Model (Sub-tabs: BOM / Wiring / Manuals / Ask AI) ---
+  // --- LEVEL 3: Inside Specific Model (Sub-tabs: BOM / Wiring / Layout / Manuals / Ask AI) ---
   const modelSubTabs: { id: ModelSubTab; label: string; count?: number; icon: React.ReactNode }[] = [
     {
       id: 'bom',
@@ -613,6 +884,12 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
       label: t.subTabWiring,
       count: wiringDocs.length,
       icon: <FileCode2 className="w-3.5 h-3.5" />,
+    },
+    {
+      id: 'layout',
+      label: t.subTabLayout,
+      count: layoutDocs.length,
+      icon: <LayoutGrid className="w-3.5 h-3.5" />,
     },
     {
       id: 'manuals',
@@ -631,7 +908,13 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
     selectedModel === 'General' || selectedModel === 'عام (بدون موديل محدد)';
 
   const uploadPresetDocType: KbDocType =
-    subTab === 'wiring' ? 'wiring_diagram' : subTab === 'manuals' ? 'manual' : 'bom';
+    subTab === 'wiring'
+      ? 'wiring_diagram'
+      : subTab === 'layout'
+        ? 'layout'
+        : subTab === 'manuals'
+          ? 'manual'
+          : 'bom';
 
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8 space-y-6">
@@ -714,9 +997,65 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
         ))}
       </div>
 
-      {/* Sub-tab 1: Bill of Materials */}
+      {/* Sub-tab 1: Bill of Materials (Separated per Configuration) */}
       {subTab === 'bom' && (
-        <div className="space-y-4">
+        <div className="space-y-5">
+          {/* Machine Configuration Switcher Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-3 bg-white border border-slate-200 rounded-xl p-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setSelectedVariation('__all__')}
+                className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                  selectedVariation === '__all__'
+                    ? 'bg-[#1b2b6e] text-white'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                }`}
+              >
+                {t.allVariations}{' '}
+                <span className="font-mono tabular-nums opacity-80">({modelBomItems.length})</span>
+              </button>
+
+              {allVariationKeys.map((varKey) => {
+                const groupCount = bomGroups.find((g) => g.key === varKey)?.items.length ?? 0;
+                return (
+                  <button
+                    key={varKey || '__standard__'}
+                    type="button"
+                    onClick={() => setSelectedVariation(varKey)}
+                    className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                      selectedVariation === varKey
+                        ? 'bg-[#1b2b6e] text-white'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                    }`}
+                  >
+                    {formatVariation(varKey, lang)}{' '}
+                    <span className="font-mono tabular-nums opacity-80">({groupCount})</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() =>
+                  onUploadInto({
+                    family: selectedFamily,
+                    modelCode: isGeneralSelected ? '' : selectedModel,
+                    docType: 'bom',
+                    variation: selectedVariation === '__all__' ? '' : selectedVariation,
+                  })
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#1e6b34] text-white text-xs font-medium hover:bg-[#175529] whitespace-nowrap shrink-0"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                {lang === 'ar' ? 'رفع BOM لهذا التجهيز' : 'Upload BOM'}
+              </button>
+            )}
+          </div>
+
+          {/* Search & Export All */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="relative flex-1 sm:max-w-sm">
               <Search className="w-4 h-4 text-slate-400 absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
@@ -729,10 +1068,10 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
               />
             </div>
 
-            {modelBomItems.length > 0 && (
+            {modelBomItems.length > 0 && selectedVariation === '__all__' && (
               <button
                 type="button"
-                onClick={handleExportModelBom}
+                onClick={() => handleExportBomGroup(modelBomItems, 'all')}
                 className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0 w-fit"
               >
                 <Download className="w-3.5 h-3.5" />
@@ -741,82 +1080,213 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
             )}
           </div>
 
-          {modelBomItems.length === 0 ? (
-            <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-3">
-              <TableProperties className="w-8 h-8 text-slate-300 mx-auto" />
-              <p className="text-sm font-semibold text-slate-800">{t.emptyTabTitle}</p>
-              <p className="text-xs text-slate-500 max-w-md mx-auto">
-                {isAdmin
-                  ? t.emptyTabDesc
-                  : lang === 'ar'
-                    ? 'لم تُنشر بيانات هذا القسم بعد. يمكنك سؤال الدعم الذكي أو العودة لاحقاً.'
-                    : 'No records have been published in this section yet.'}
-              </p>
+          {/* Separate BOM Sections Per Configuration */}
+          {visibleBomGroups.length === 0 ? (
+            <div className="bg-white border border-slate-200 rounded-xl p-8 sm:p-10 text-center space-y-5">
+              <div className="space-y-2">
+                <TableProperties className="w-8 h-8 text-slate-300 mx-auto" />
+                <p className="text-sm font-semibold text-slate-800">{t.emptyTabTitle}</p>
+                <p className="text-xs text-slate-500 max-w-lg mx-auto">
+                  {isAdmin
+                    ? lang === 'ar'
+                      ? 'كل تجهيز (Variation) يحتفظ بجدول الـ Bill of Materials الخاص به بشكل منفصل تماماً. اختر التجهيز لرفع جدول الكميات الخاص به.'
+                      : 'Each configuration keeps its own separate Bill of Materials. Choose one below to upload its BOM.'
+                    : lang === 'ar'
+                      ? 'لم تُنشر جداول الكميات (BOM) لهذا الموديل بعد.'
+                      : 'No Bill of Materials records have been published for this model yet.'}
+                </p>
+              </div>
+
               {isAdmin && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    onUploadInto({
-                      family: selectedFamily,
-                      modelCode: isGeneralSelected ? '' : selectedModel,
-                      docType: 'bom',
-                    })
-                  }
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-medium hover:bg-slate-800"
-                >
-                  <Upload className="w-3.5 h-3.5" />
-                  {lang === 'ar' ? 'رفع Bill of Materials' : 'Upload Bill of Materials'}
-                </button>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3 max-w-3xl mx-auto text-start">
+                  {VARIATION_PRESETS.map((vp) => (
+                    <button
+                      key={vp.value}
+                      type="button"
+                      onClick={() =>
+                        onUploadInto({
+                          family: selectedFamily,
+                          modelCode: isGeneralSelected ? '' : selectedModel,
+                          docType: 'bom',
+                          variation: vp.value,
+                        })
+                      }
+                      className="flex items-center justify-between gap-2 px-4 py-3 rounded-lg border border-slate-200 bg-slate-50 hover:bg-white hover:border-[#1b2b6e] text-xs text-slate-800 transition-colors"
+                    >
+                      <span className="font-medium leading-snug">
+                        {lang === 'ar' ? vp.labelAr : vp.labelEn}
+                      </span>
+                      <Upload className="w-3.5 h-3.5 text-[#1b2b6e] shrink-0" />
+                    </button>
+                  ))}
+                </div>
               )}
             </div>
           ) : (
-            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs">
-                  <thead>
-                    <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
-                      <th className="py-3 px-4 text-start font-semibold whitespace-nowrap">{t.colPartNo}</th>
-                      <th className="py-3 px-4 text-start font-semibold whitespace-nowrap">{t.colDesc}</th>
-                      <th className="py-3 px-4 text-start font-semibold whitespace-nowrap">{t.colSpec}</th>
-                      <th className="py-3 px-4 text-start font-semibold whitespace-nowrap">{t.colMfg}</th>
-                      <th className="py-3 px-4 text-end font-semibold whitespace-nowrap">{t.colQty}</th>
-                      <th className="py-3 px-4 text-start font-semibold whitespace-nowrap">{t.colTag}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {modelBomItems.map((item) => (
-                      <tr key={item.id} className="border-b border-slate-100 last:border-0 hover:bg-slate-50/70">
-                        <td className="py-2.5 px-4 font-mono font-medium text-slate-900 whitespace-nowrap" dir="ltr">
-                          {item.partNumber}
-                        </td>
-                        <td className="py-2.5 px-4 text-slate-800 dir-auto min-w-[200px]">
-                          {item.description}
-                        </td>
-                        <td className="py-2.5 px-4 text-slate-600 dir-auto min-w-[180px]">
-                          {item.specification || '—'}
-                        </td>
-                        <td className="py-2.5 px-4 text-slate-600 whitespace-nowrap">
-                          {item.manufacturer || '—'}
-                        </td>
-                        <td className="py-2.5 px-4 text-end font-mono tabular-nums text-slate-900 whitespace-nowrap" dir="ltr">
-                          {item.qty} <span className="text-slate-500">{item.unit}</span>
-                        </td>
-                        <td className="py-2.5 px-4 font-mono text-slate-600 whitespace-nowrap" dir="ltr">
-                          {item.referenceTag || '—'}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+            <div className="space-y-5">
+              {visibleBomGroups.map((group) => (
+                <section
+                  key={group.key || '__standard__'}
+                  className="bg-white border border-slate-200 rounded-xl overflow-hidden"
+                >
+                  <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/80 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <h2 className="text-sm font-bold text-[#1b2b6e]">
+                        {formatVariation(group.key, lang)}
+                      </h2>
+                      <span className="text-xs text-slate-500 font-mono tabular-nums">
+                        ({group.items.length})
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      {group.items.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => handleExportBomGroup(group.items, group.key || 'general')}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-slate-200 bg-white text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                        >
+                          <Download className="w-3 h-3" />
+                          {t.exportCsv}
+                        </button>
+                      )}
+                      {isAdmin && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUploadInto({
+                              family: selectedFamily,
+                              modelCode: isGeneralSelected ? '' : selectedModel,
+                              docType: 'bom',
+                              variation: group.key,
+                            })
+                          }
+                          className="inline-flex items-center gap-1 text-xs font-medium text-[#1e6b34] hover:underline whitespace-nowrap"
+                        >
+                          <Upload className="w-3 h-3" />
+                          {lang === 'ar' ? 'رفع BOM' : 'Upload BOM'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {group.items.length === 0 ? (
+                    <div className="px-4 py-6 text-center text-xs text-slate-500">
+                      {lang === 'ar'
+                        ? `لا يوجد Bill of Materials مرفوع لتجهيز ${formatVariation(group.key, lang)} بعد.`
+                        : `No Bill of Materials uploaded for ${formatVariation(group.key, lang)} yet.`}
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-xs">
+                        <thead>
+                          <tr className="border-b border-slate-200 bg-white text-slate-600">
+                            <th className="py-2.5 px-4 text-start font-semibold whitespace-nowrap">{t.colPartNo}</th>
+                            <th className="py-2.5 px-4 text-start font-semibold whitespace-nowrap">{t.colDesc}</th>
+                            <th className="py-2.5 px-4 text-start font-semibold whitespace-nowrap">{t.colSpec}</th>
+                            <th className="py-2.5 px-4 text-start font-semibold whitespace-nowrap">{t.colMfg}</th>
+                            <th className="py-2.5 px-4 text-end font-semibold whitespace-nowrap">{t.colQty}</th>
+                            <th className="py-2.5 px-4 text-start font-semibold whitespace-nowrap">{t.colTag}</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {group.items.map((item) => (
+                            <tr key={item.id} className="border-b border-slate-100 last:border-0 hover:bg-slate-50/70">
+                              <td className="py-2.5 px-4 font-mono font-medium text-slate-900 whitespace-nowrap" dir="ltr">
+                                {item.partNumber}
+                              </td>
+                              <td className="py-2.5 px-4 text-slate-800 dir-auto min-w-[200px]">
+                                {item.description}
+                              </td>
+                              <td className="py-2.5 px-4 text-slate-600 dir-auto min-w-[180px]">
+                                {item.specification || '—'}
+                              </td>
+                              <td className="py-2.5 px-4 text-slate-600 whitespace-nowrap">
+                                {item.manufacturer || '—'}
+                              </td>
+                              <td className="py-2.5 px-4 text-end font-mono tabular-nums text-slate-900 whitespace-nowrap" dir="ltr">
+                                {item.qty} <span className="text-slate-500">{item.unit}</span>
+                              </td>
+                              <td className="py-2.5 px-4 font-mono text-slate-600 whitespace-nowrap" dir="ltr">
+                                {item.referenceTag || '—'}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </section>
+              ))}
             </div>
           )}
         </div>
       )}
 
-      {/* Sub-tab 2: Wiring Diagrams (Organized by Variation) */}
+      {/* Sub-tab 2: Wiring Diagrams (Organized by the 3 Core Configurations) */}
       {subTab === 'wiring' && (
         <div className="space-y-5">
+          {/* Machine Configuration Switcher Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-3 bg-white border border-slate-200 rounded-xl p-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setSelectedVariation('__all__')}
+                className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                  selectedVariation === '__all__'
+                    ? 'bg-[#1b2b6e] text-white'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                }`}
+              >
+                {t.allVariations}{' '}
+                <span className="font-mono tabular-nums opacity-80">({wiringDocs.length})</span>
+              </button>
+
+              {allVariationKeys.map((varKey) => {
+                const count = wiringDocs.filter(
+                  (d) => toCanonicalVariationKey(d.variation, d.docType) === varKey,
+                ).length;
+                return (
+                  <button
+                    key={varKey || '__standard__'}
+                    type="button"
+                    onClick={() => setSelectedVariation(varKey)}
+                    className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                      selectedVariation === varKey
+                        ? 'bg-[#1b2b6e] text-white'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                    }`}
+                  >
+                    {formatVariation(varKey, lang)}{' '}
+                    <span className="font-mono tabular-nums opacity-80">({count})</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() =>
+                  onUploadInto({
+                    family: selectedFamily,
+                    modelCode: isGeneralSelected ? '' : selectedModel,
+                    docType: 'wiring_diagram',
+                    variation: selectedVariation === '__all__' ? '' : selectedVariation,
+                  })
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#1e6b34] text-white text-xs font-medium hover:bg-[#175529] whitespace-nowrap shrink-0"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                {selectedVariation === '__all__'
+                  ? lang === 'ar'
+                    ? 'إضافة مخطط وايرنج'
+                    : 'Add Wiring Diagram'
+                  : t.uploadVariationBtn}
+              </button>
+            )}
+          </div>
+
           {wiringDocs.length === 0 ? (
             <div className="bg-white border border-slate-200 rounded-xl p-8 sm:p-10 text-center space-y-5">
               <div className="space-y-2">
@@ -825,8 +1295,8 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
                 <p className="text-xs text-slate-500 max-w-lg mx-auto">
                   {isAdmin
                     ? lang === 'ar'
-                      ? 'ارفع مخطط الوايرنج لكل تجهيز (Variation) على حدة، وسيظهر هنا مرتباً تحت الموديل مباشرة.'
-                      : 'Upload a wiring diagram for each machine variation separately and it will appear neatly grouped under this model.'
+                      ? 'ارفع مخطط الوايرنج لكل تجهيز على حدة ليظهر مرتباً تحت الموديل مباشرة مع جدول الـ Bill of Materials الخاص به.'
+                      : 'Upload a wiring diagram for each configuration separately so it stays grouped alongside its own Bill of Materials.'
                     : lang === 'ar'
                       ? 'لم تُنشر مخططات الوايرنج لهذا الموديل بعد.'
                       : 'No wiring diagrams have been published for this model yet.'}
@@ -834,142 +1304,69 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
               </div>
 
               {isAdmin && (
-                <>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 max-w-3xl mx-auto text-start">
-                    {[
-                      'Condenser',
-                      'Condenser + Hot Gas',
-                      'Condenser + Crankcase Heater',
-                      'Condenser + Hot Gas + Crankcase Heater',
-                      'Condenser + Evaporator Fan',
-                      'Condenser + Hot Gas + Crankcase Heater + Evaporator Fan',
-                    ].map((presetVal) => (
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3 max-w-3xl mx-auto text-start">
+                  {VARIATION_PRESETS.map((vp) => (
+                    <button
+                      key={vp.value}
+                      type="button"
+                      onClick={() =>
+                        onUploadInto({
+                          family: selectedFamily,
+                          modelCode: isGeneralSelected ? '' : selectedModel,
+                          docType: 'wiring_diagram',
+                          variation: vp.value,
+                        })
+                      }
+                      className="flex items-center justify-between gap-2 px-4 py-3 rounded-lg border border-slate-200 bg-slate-50 hover:bg-white hover:border-[#1b2b6e] text-xs text-slate-800 transition-colors"
+                    >
+                      <span className="font-medium leading-snug">
+                        {lang === 'ar' ? vp.labelAr : vp.labelEn}
+                      </span>
+                      <Upload className="w-3.5 h-3.5 text-[#1b2b6e] shrink-0" />
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-6">
+              {visibleWiringGroups.map((group) => (
+                <section key={group.key || '__standard__'} className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200">
+                    <div className="flex items-center gap-2">
+                      <h2 className="text-sm font-bold text-[#1b2b6e]">
+                        {formatVariation(group.key, lang)}
+                      </h2>
+                      <span className="text-xs text-slate-500 font-mono tabular-nums">
+                        ({group.items.length})
+                      </span>
+                    </div>
+                    {isAdmin && (
                       <button
-                        key={presetVal}
                         type="button"
                         onClick={() =>
                           onUploadInto({
                             family: selectedFamily,
                             modelCode: isGeneralSelected ? '' : selectedModel,
                             docType: 'wiring_diagram',
-                            variation: presetVal,
+                            variation: group.key,
                           })
                         }
-                        className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-white hover:border-[#1b2b6e] text-xs text-slate-800 transition-colors"
+                        className="inline-flex items-center gap-1 text-xs font-medium text-[#1b2b6e] hover:underline whitespace-nowrap"
                       >
-                        <span className="font-medium leading-snug">{formatVariation(presetVal, lang)}</span>
-                        <Upload className="w-3.5 h-3.5 text-[#1b2b6e] shrink-0" />
+                        <Upload className="w-3 h-3" />
+                        {t.uploadVariationBtn}
                       </button>
-                    ))}
+                    )}
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onUploadInto({
-                        family: selectedFamily,
-                        modelCode: isGeneralSelected ? '' : selectedModel,
-                        docType: 'wiring_diagram',
-                      })
-                    }
-                    className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#1b2b6e] text-white text-xs font-medium hover:bg-[#142052]"
-                  >
-                    <Upload className="w-3.5 h-3.5" />
-                    {lang === 'ar' ? 'رفع Wiring Diagram (تلقائي)' : 'Upload Wiring Diagram (Auto)'}
-                  </button>
-                </>
-              )}
-            </div>
-          ) : (
-            <>
-              {/* Variation Switcher Bar */}
-              <div className="flex flex-wrap items-center justify-between gap-3 bg-white border border-slate-200 rounded-xl p-3">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setSelectedVariation('__all__')}
-                    className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
-                      selectedVariation === '__all__'
-                        ? 'bg-[#1b2b6e] text-white'
-                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                    }`}
-                  >
-                    {t.allVariations}{' '}
-                    <span className="font-mono tabular-nums opacity-80">({wiringDocs.length})</span>
-                  </button>
-
-                  {wiringGroups.map((group) => (
-                    <button
-                      key={group.key || '__standard__'}
-                      type="button"
-                      onClick={() => setSelectedVariation(group.key)}
-                      className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
-                        selectedVariation === group.key
-                          ? 'bg-[#1b2b6e] text-white'
-                          : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                      }`}
-                    >
-                      {formatVariation(group.key, lang)}{' '}
-                      <span className="font-mono tabular-nums opacity-80">({group.items.length})</span>
-                    </button>
-                  ))}
-                </div>
-
-                {isAdmin && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onUploadInto({
-                        family: selectedFamily,
-                        modelCode: isGeneralSelected ? '' : selectedModel,
-                        docType: 'wiring_diagram',
-                        variation: selectedVariation === '__all__' ? '' : selectedVariation,
-                      })
-                    }
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#1e6b34] text-white text-xs font-medium hover:bg-[#175529] whitespace-nowrap shrink-0"
-                  >
-                    <Upload className="w-3.5 h-3.5" />
-                    {selectedVariation === '__all__'
-                      ? lang === 'ar'
-                        ? 'إضافة Variation / وايرنج'
-                        : 'Add Variation / Wiring'
-                      : t.uploadVariationBtn}
-                  </button>
-                )}
-              </div>
-
-              {/* Grouped Wiring Diagram Sections */}
-              <div className="space-y-6">
-                {visibleWiringGroups.map((group) => (
-                  <section key={group.key || '__standard__'} className="space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200">
-                      <div className="flex items-center gap-2">
-                        <h2 className="text-sm font-bold text-[#1b2b6e]">
-                          {formatVariation(group.key, lang)}
-                        </h2>
-                        <span className="text-xs text-slate-500 font-mono tabular-nums">
-                          ({group.items.length})
-                        </span>
-                      </div>
-                      {isAdmin && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onUploadInto({
-                              family: selectedFamily,
-                              modelCode: isGeneralSelected ? '' : selectedModel,
-                              docType: 'wiring_diagram',
-                              variation: group.key,
-                            })
-                          }
-                          className="inline-flex items-center gap-1 text-xs font-medium text-[#1b2b6e] hover:underline whitespace-nowrap"
-                        >
-                          <Upload className="w-3 h-3" />
-                          {t.uploadVariationBtn}
-                        </button>
-                      )}
+                  {group.items.length === 0 ? (
+                    <div className="bg-white border border-slate-200 rounded-xl px-4 py-6 text-center text-xs text-slate-500">
+                      {lang === 'ar'
+                        ? `لا يوجد مخطط وايرنج مرفوع لتجهيز ${formatVariation(group.key, lang)} بعد.`
+                        : `No wiring diagram uploaded for ${formatVariation(group.key, lang)} yet.`}
                     </div>
-
+                  ) : (
                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                       {group.items.map((doc) => {
                         const hasImg = doc.mimeType.startsWith('image/') && Boolean(doc.fileUrl);
@@ -993,7 +1390,10 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
                             <div className="p-5 flex-1 flex flex-col justify-between gap-3">
                               <div>
                                 <p className="text-xs text-slate-500 mb-1">
-                                  {formatVariation(doc.variation, lang)}
+                                  {formatVariation(
+                                    toCanonicalVariationKey(doc.variation, doc.docType),
+                                    lang,
+                                  )}
                                 </p>
                                 <h3 className="text-sm font-semibold text-slate-900 mb-1 dir-auto">
                                   {doc.title}
@@ -1014,10 +1414,116 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
                         );
                       })}
                     </div>
-                  </section>
-                ))}
+                  )}
+                </section>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Sub-tab 3: Machine Layout (Dedicated to this Model) */}
+      {subTab === 'layout' && (
+        <div>
+          {layoutDocs.length === 0 ? (
+            <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-3">
+              <LayoutGrid className="w-8 h-8 text-slate-300 mx-auto" />
+              <p className="text-sm font-semibold text-slate-800">
+                {lang === 'ar'
+                  ? `لا يوجد Layout مرفوع لموديل ${selectedModel} بعد`
+                  : `No Layout drawing uploaded for ${selectedModel} yet`}
+              </p>
+              <p className="text-xs text-slate-500 max-w-md mx-auto">
+                {isAdmin
+                  ? lang === 'ar'
+                    ? 'ارفع رسمة الـ Layout (أبعاد وتصميم الوحدة العام) الخاصة بهذا الموديل لتظهر هنا لكل الزوار.'
+                    : 'Upload the dimensional Layout / footprint drawing for this model so every visitor can view it here.'
+                  : lang === 'ar'
+                    ? 'لم يُنشر مخطط الـ Layout الخاص بهذا الموديل بعد.'
+                    : 'No layout drawing has been published for this model yet.'}
+              </p>
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUploadInto({
+                      family: selectedFamily,
+                      modelCode: isGeneralSelected ? '' : selectedModel,
+                      docType: 'layout',
+                    })
+                  }
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#1b2b6e] text-white text-xs font-medium hover:bg-[#142052]"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  {lang === 'ar' ? 'رفع Layout لهذا الموديل' : 'Upload Model Layout'}
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {isAdmin && (
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUploadInto({
+                        family: selectedFamily,
+                        modelCode: isGeneralSelected ? '' : selectedModel,
+                        docType: 'layout',
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1e6b34] text-white text-xs font-medium hover:bg-[#175529]"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    {lang === 'ar' ? 'إضافة Layout' : 'Add Layout'}
+                  </button>
+                </div>
+              )}
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {layoutDocs.map((doc) => {
+                  const hasImg = doc.mimeType.startsWith('image/') && Boolean(doc.fileUrl);
+                  return (
+                    <article
+                      key={doc.id}
+                      className="bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col hover:border-slate-300 transition-colors"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onSelectDoc(doc)}
+                        className="h-48 w-full bg-slate-100 border-b border-slate-200 overflow-hidden block"
+                      >
+                        <img
+                          src={hasImg ? doc.fileUrl : ASSETS.chillerDiagram}
+                          alt={doc.title}
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover"
+                        />
+                      </button>
+                      <div className="p-5 flex-1 flex flex-col justify-between gap-3">
+                        <div>
+                          <p className="text-xs text-[#1e6b34] font-medium mb-1">
+                            {formatDocType('layout', lang)}
+                          </p>
+                          <h3 className="text-sm font-semibold text-slate-900 mb-1 dir-auto">
+                            {doc.title}
+                          </h3>
+                          <p className="text-xs text-slate-600 line-clamp-2 dir-auto">
+                            {doc.summary}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => onSelectDoc(doc)}
+                          className="text-xs font-medium text-[#1b2b6e] hover:underline text-start"
+                        >
+                          {t.viewDetails}
+                        </button>
+                      </div>
+                    </article>
+                  );
+                })}
               </div>
-            </>
+            </div>
           )}
         </div>
       )}
