@@ -22,7 +22,13 @@ import {
   updateKbDocStatus,
 } from '../lib/kbService';
 import { formatCategory, formatDocType, formatVariation, getCopy } from '../lib/i18n';
-import { parseDelimitedBom, toCanonicalFamily } from '../lib/validation';
+import {
+  findDuplicateDocIds,
+  getDocDedupKey,
+  inferCanonicalVariation,
+  parseDelimitedBom,
+  toCanonicalFamily,
+} from '../lib/validation';
 import {
   EQUIPMENT_FAMILIES,
   KB_DOC_TYPES,
@@ -86,6 +92,7 @@ export const AdminUploadStudio: React.FC<AdminUploadStudioProps> = ({
   const [isSaving, setIsSaving] = useState(false);
   const [isPublishingAll, setIsPublishingAll] = useState(false);
   const [busyDocId, setBusyDocId] = useState<string | null>(null);
+  const [isCleaningDuplicates, setIsCleaningDuplicates] = useState(false);
 
   // Multi-file bulk upload & auto-routing queue
   const [queue, setQueue] = useState<BulkQueueItem[]>([]);
@@ -657,6 +664,43 @@ export const AdminUploadStudio: React.FC<AdminUploadStudioProps> = ({
     }
   };
 
+  const duplicateDocIds = React.useMemo(() => findDuplicateDocIds(adminDocs), [adminDocs]);
+  const existingDocKeys = React.useMemo(
+    () => new Set(adminDocs.map((d) => getDocDedupKey(d))),
+    [adminDocs],
+  );
+
+  const handleRemoveDuplicates = async () => {
+    const idsToDelete = Array.from(duplicateDocIds);
+    if (idsToDelete.length === 0) return;
+    const confirmMsg =
+      lang === 'ar'
+        ? `سيتم حذف ${idsToDelete.length} مستند مكرر والاحتفاظ تلقائياً بأفضل نسخة (الأكثر بنود BOM والأحدث). هل تريد المتابعة؟`
+        : `Delete ${idsToDelete.length} duplicate document(s) and keep the best copy (most BOM rows / newest)?`;
+    if (!window.confirm(confirmMsg)) return;
+    setIsCleaningDuplicates(true);
+    clearFeedback();
+    let deleted = 0;
+    try {
+      for (const id of idsToDelete) {
+        await deleteKbDocAndBom(id);
+        deleted += 1;
+      }
+      await onRefresh();
+      setStatusMessage(
+        lang === 'ar'
+          ? `تم تنظيف وحذف ${deleted} مستند مكرر بنجاح.`
+          : `Removed ${deleted} duplicate document(s).`,
+      );
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'Failed to clean up duplicate documents.',
+      );
+    } finally {
+      setIsCleaningDuplicates(false);
+    }
+  };
+
   const readyCount = queue.filter((q) => q.status === 'ready').length;
   const analyzingCount = queue.filter((q) => q.status === 'analyzing').length;
   const publishedCount = queue.filter((q) => q.status === 'published').length;
@@ -1038,6 +1082,15 @@ export const AdminUploadStudio: React.FC<AdminUploadStudioProps> = ({
                               {item.fileName}
                               {res && res.bomItems.length > 0 && ` · ${res.bomItems.length} BOM rows`}
                             </p>
+                            {res &&
+                              item.status !== 'published' &&
+                              existingDocKeys.has(getDocDedupKey(res)) && (
+                                <p className="text-[11px] font-medium text-amber-700 px-2 mt-0.5">
+                                  {lang === 'ar'
+                                    ? 'تنبيه: يوجد مستند بنفس الاسم والموديل محفوظ بالفعل'
+                                    : 'Note: A document with this title & model already exists'}
+                                </p>
+                              )}
                           </div>
                         </div>
 
@@ -1593,9 +1646,29 @@ export const AdminUploadStudio: React.FC<AdminUploadStudioProps> = ({
 
       {/* Existing Saved Documents Management Table */}
       <div className="space-y-3 pt-4 border-t border-slate-200">
-        <h2 className="text-base font-semibold text-slate-900">
-          {t.manageTitle} (<span className="tabular-nums">{adminDocs.length}</span>)
-        </h2>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-base font-semibold text-slate-900">
+            {t.manageTitle} (<span className="tabular-nums">{adminDocs.length}</span>)
+          </h2>
+
+          {duplicateDocIds.size > 0 && (
+            <button
+              type="button"
+              disabled={isCleaningDuplicates}
+              onClick={handleRemoveDuplicates}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-amber-600 text-white text-xs font-medium hover:bg-amber-700 disabled:opacity-50 whitespace-nowrap"
+            >
+              {isCleaningDuplicates ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Trash2 className="w-3.5 h-3.5" />
+              )}
+              {lang === 'ar'
+                ? `حذف المكرر تلقائياً (${duplicateDocIds.size})`
+                : `Remove Duplicates (${duplicateDocIds.size})`}
+            </button>
+          )}
+        </div>
 
         {adminDocs.length === 0 ? (
           <p className="text-sm text-slate-500 py-4">{t.emptyDbTitle}</p>
@@ -1623,16 +1696,30 @@ export const AdminUploadStudio: React.FC<AdminUploadStudioProps> = ({
               <tbody>
                 {adminDocs.map((doc) => {
                   const busy = busyDocId === doc.id;
+                  const isDup = duplicateDocIds.has(doc.id);
+                  const displayVar = inferCanonicalVariation(doc.variation, doc.docType, doc.title);
                   return (
-                    <tr key={doc.id} className="border-b border-slate-100 last:border-0 hover:bg-slate-50/70">
+                    <tr
+                      key={doc.id}
+                      className={`border-b border-slate-100 last:border-0 ${
+                        isDup ? 'bg-amber-50/70 hover:bg-amber-50' : 'hover:bg-slate-50/70'
+                      }`}
+                    >
                       <td className="py-2.5 px-4">
-                        <button
-                          type="button"
-                          onClick={() => onSelectDoc(doc)}
-                          className="font-medium text-slate-900 hover:text-[#1b2b6e] text-start dir-auto"
-                        >
-                          {doc.title}
-                        </button>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => onSelectDoc(doc)}
+                            className="font-medium text-slate-900 hover:text-[#1b2b6e] text-start dir-auto"
+                          >
+                            {doc.title}
+                          </button>
+                          {isDup && (
+                            <span className="text-[10px] font-semibold text-amber-800 bg-amber-200/70 px-1.5 py-0.5 rounded">
+                              {lang === 'ar' ? 'مكرر' : 'Duplicate'}
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="py-2.5 px-4 text-slate-600 whitespace-nowrap">
                         {formatCategory(doc.category, lang)}
@@ -1644,7 +1731,7 @@ export const AdminUploadStudio: React.FC<AdminUploadStudioProps> = ({
                         {formatDocType(doc.docType, lang)}
                       </td>
                       <td className="py-2.5 px-4 text-slate-700 whitespace-nowrap">
-                        {doc.variation ? formatVariation(doc.variation, lang) : '—'}
+                        {displayVar ? formatVariation(displayVar, lang) : '—'}
                       </td>
                       <td className="py-2.5 px-4 text-end font-mono tabular-nums text-slate-700">
                         {doc.partCount}

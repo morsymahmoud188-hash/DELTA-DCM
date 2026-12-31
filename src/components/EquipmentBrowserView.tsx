@@ -33,7 +33,12 @@ import {
   type UiLang,
 } from '../types';
 import { ASSETS, formatDocType, formatVariation, getCopy } from '../lib/i18n';
-import { exportBomToCsv, toCanonicalFamily } from '../lib/validation';
+import {
+  deduplicateDocs,
+  exportBomToCsv,
+  inferCanonicalVariation,
+  toCanonicalFamily,
+} from '../lib/validation';
 
 interface EquipmentBrowserViewProps {
   lang: UiLang;
@@ -91,7 +96,8 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
       });
     });
 
-    docs.forEach((d) => {
+    const cleanDocs = deduplicateDocs(docs);
+    cleanDocs.forEach((d) => {
       if (d.category === 'General') return;
       const fam = toCanonicalFamily(d.category);
       const entry = map.get(fam);
@@ -122,8 +128,20 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
     return map;
   }, [docs, bomItems]);
 
+  const activeDocIdSet = useMemo(() => {
+    const s = new Set<string>();
+    statsByFamily.forEach((entry) => entry.docs.forEach((d) => s.add(d.id)));
+    return s;
+  }, [statsByFamily]);
+
+  const uniqueDocsCount = useMemo(() => deduplicateDocs(docs).length, [docs]);
+  const uniqueBomCount = useMemo(
+    () => bomItems.filter((b) => activeDocIdSet.has(b.docId) || b.category === 'General').length,
+    [bomItems, activeDocIdSet],
+  );
+
   const generalDocs = useMemo(
-    () => docs.filter((d) => d.category === 'General'),
+    () => deduplicateDocs(docs.filter((d) => d.category === 'General')),
     [docs],
   );
 
@@ -261,25 +279,11 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
     return map;
   }, [modelDocs]);
 
-  const toCanonicalVariationKey = (raw: string | undefined, docType?: KbDocType): string => {
-    const clean = String(raw || '').trim();
-    if (!clean) {
-      // Unspecified standard wiring schematics belong to Condenser Only
-      return docType === 'wiring_diagram' ? 'Condenser Only' : '';
-    }
-    const lower = clean.toLowerCase();
-    if (lower.includes('hot gas') && (lower.includes('crankcase') || lower.includes('cch'))) {
-      return 'Condenser + Hot Gas + Crankcase Heater';
-    }
-    if (lower.includes('hot gas') || lower.includes('hgv')) {
-      return 'Condenser + Hot Gas';
-    }
-    if (lower === 'condenser' || lower === 'condenser only' || lower.includes('condenser + evaporator')) {
-      return 'Condenser Only';
-    }
-    const match = VARIATION_PRESETS.find((p) => p.value.toLowerCase() === lower);
-    return match ? match.value : clean;
-  };
+  const toCanonicalVariationKey = (
+    raw: string | undefined,
+    docType?: KbDocType,
+    title?: string,
+  ): string => inferCanonicalVariation(raw, docType, title);
 
   const modelBomItems = useMemo(() => {
     const q = bomSearch.trim().toLowerCase();
@@ -294,7 +298,7 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
   }, [bomItems, modelBomDocIds, bomSearch]);
 
   const wiringDocs = useMemo(
-    () => modelDocs.filter((d) => d.docType === 'wiring_diagram'),
+    () => deduplicateDocs(modelDocs.filter((d) => d.docType === 'wiring_diagram')),
     [modelDocs],
   );
   const layoutDocs = useMemo(
@@ -317,7 +321,7 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
     modelDocs.forEach((d) => {
       if (d.docType !== 'bom' && d.docType !== 'wiring_diagram') return;
       if (d.docType === 'bom' && !modelBomDocIds.has(d.id)) return;
-      const k = toCanonicalVariationKey(d.variation, d.docType);
+      const k = toCanonicalVariationKey(d.variation, d.docType, d.title);
       if (!k) {
         hasUnassigned = true;
       } else if (!core.includes(k)) {
@@ -337,7 +341,7 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
     modelExactDocs
       .filter((d) => d.docType === 'bom')
       .forEach((d) => {
-        const k = toCanonicalVariationKey(d.variation, d.docType);
+        const k = toCanonicalVariationKey(d.variation, d.docType, d.title);
         const entry = map.get(k) ?? { items: [], docs: [] };
         entry.docs.push(d);
         map.set(k, entry);
@@ -345,7 +349,11 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
 
     modelBomItems.forEach((item) => {
       const parentDoc = docById.get(item.docId);
-      const k = toCanonicalVariationKey(parentDoc?.variation, parentDoc?.docType);
+      const k = toCanonicalVariationKey(
+        parentDoc?.variation,
+        parentDoc?.docType,
+        parentDoc?.title,
+      );
       const entry = map.get(k) ?? { items: [], docs: [] };
       entry.items.push(item);
       map.set(k, entry);
@@ -371,7 +379,7 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
     const map = new Map<string, KbDoc[]>();
     allVariationKeys.forEach((k) => map.set(k, []));
     wiringDocs.forEach((doc) => {
-      const key = toCanonicalVariationKey(doc.variation, doc.docType);
+      const key = toCanonicalVariationKey(doc.variation, doc.docType, doc.title);
       const existing = map.get(key) ?? [];
       existing.push(doc);
       map.set(key, existing);
@@ -586,12 +594,12 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
               </span>
               <span aria-hidden="true">·</span>
               <span>
-                <strong className="text-slate-900 font-semibold">{docs.length}</strong>{' '}
+                <strong className="text-slate-900 font-semibold">{uniqueDocsCount}</strong>{' '}
                 {t.docsLoaded}
               </span>
               <span aria-hidden="true">·</span>
               <span>
-                <strong className="text-slate-900 font-semibold">{bomItems.length}</strong>{' '}
+                <strong className="text-slate-900 font-semibold">{uniqueBomCount}</strong>{' '}
                 {t.partsLoaded}
               </span>
             </div>
@@ -645,6 +653,13 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
                       <p className="text-xs text-slate-500 mt-1">
                         {lang === 'ar' ? fam.subtitleAr : fam.subtitleEn}
                       </p>
+                      {fam.id === 'SCX' && modelCount > 0 && (
+                        <p className="text-[11px] text-[#1e6b34] font-medium mt-1.5">
+                          {lang === 'ar'
+                            ? `اضغط لفتح الـ ${modelCount} موديل المنفصلين (656 ← 12006)`
+                            : `Click to open all ${modelCount} individual models (656–12006)`}
+                        </p>
+                      )}
                     </div>
                     <Chevron className="w-4 h-4 text-slate-400 group-hover:text-sky-700 shrink-0 mt-1 transition-colors" />
                   </div>
@@ -1244,7 +1259,7 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
 
               {allVariationKeys.map((varKey) => {
                 const count = wiringDocs.filter(
-                  (d) => toCanonicalVariationKey(d.variation, d.docType) === varKey,
+                  (d) => toCanonicalVariationKey(d.variation, d.docType, d.title) === varKey,
                 ).length;
                 return (
                   <button
@@ -1384,6 +1399,11 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
                                 src={hasImg ? doc.fileUrl : ASSETS.scxPanel}
                                 alt={doc.title}
                                 referrerPolicy="no-referrer"
+                                onError={(e) => {
+                                  if (e.currentTarget.src !== ASSETS.scxPanel) {
+                                    e.currentTarget.src = ASSETS.scxPanel;
+                                  }
+                                }}
                                 className="w-full h-full object-cover"
                               />
                             </button>
@@ -1391,7 +1411,7 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
                               <div>
                                 <p className="text-xs text-slate-500 mb-1">
                                   {formatVariation(
-                                    toCanonicalVariationKey(doc.variation, doc.docType),
+                                    toCanonicalVariationKey(doc.variation, doc.docType, doc.title),
                                     lang,
                                   )}
                                 </p>
@@ -1496,6 +1516,11 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
                           src={hasImg ? doc.fileUrl : ASSETS.chillerDiagram}
                           alt={doc.title}
                           referrerPolicy="no-referrer"
+                          onError={(e) => {
+                            if (e.currentTarget.src !== ASSETS.chillerDiagram) {
+                              e.currentTarget.src = ASSETS.chillerDiagram;
+                            }
+                          }}
                           className="w-full h-full object-cover"
                         />
                       </button>

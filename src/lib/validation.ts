@@ -127,6 +127,173 @@ export function normalizeVariation(value: unknown): string {
   return raw;
 }
 
+/**
+ * Resolves a doc into one of the 3 canonical configuration keys.
+ * For wiring diagrams, also inspects the title so plain "HG" schematics
+ * are not misfiled under "Condenser + Hot Gas + Crankcase Heater".
+ */
+export function inferCanonicalVariation(
+  rawVariation: string | undefined,
+  docType?: KbDocType,
+  title?: string,
+): string {
+  const cleanVar = String(rawVariation || '').trim();
+  const cleanTitle = String(title || '').trim();
+
+  if (docType === 'wiring_diagram' && cleanTitle) {
+    const tLower = cleanTitle.toLowerCase();
+    const titleHasCch =
+      /\bcch\b/.test(tLower) ||
+      tLower.includes('crankcase') ||
+      tLower.includes('crank case') ||
+      tLower.includes('oil heater');
+    const titleHasHg =
+      /\bhg\b/.test(tLower) ||
+      /\bhgv\b/.test(tLower) ||
+      tLower.includes('hot gas') ||
+      tLower.includes('hotgas');
+    const titleMentionsVariant =
+      titleHasCch || titleHasHg || tLower.includes('condenser');
+
+    if (titleMentionsVariant) {
+      if (titleHasCch) {
+        return 'Condenser + Hot Gas + Crankcase Heater';
+      }
+      if (titleHasHg) {
+        return 'Condenser + Hot Gas';
+      }
+      return 'Condenser Only';
+    }
+  }
+
+  if (!cleanVar) {
+    return docType === 'wiring_diagram' ? 'Condenser Only' : '';
+  }
+
+  const lower = cleanVar.toLowerCase();
+  if (lower.includes('hot gas') && (lower.includes('crankcase') || lower.includes('cch'))) {
+    return 'Condenser + Hot Gas + Crankcase Heater';
+  }
+  if (lower.includes('crankcase') || lower.includes('cch')) {
+    return 'Condenser + Hot Gas + Crankcase Heater';
+  }
+  if (lower.includes('hot gas') || lower.includes('hgv') || /\bhg\b/.test(lower)) {
+    return 'Condenser + Hot Gas';
+  }
+  if (
+    lower === 'condenser' ||
+    lower === 'condenser only' ||
+    lower.includes('condenser + evaporator')
+  ) {
+    return 'Condenser Only';
+  }
+  return cleanVar;
+}
+
+/** Normalized key identifying duplicate uploads of the same technical document */
+export function getDocDedupKey(doc: {
+  category: KbCategory;
+  docType: KbDocType;
+  modelCode?: string;
+  title?: string;
+}): string {
+  const fam = doc.category === 'General' ? 'General' : toCanonicalFamily(doc.category);
+  const normModel = String(doc.modelCode || '')
+    .toLowerCase()
+    .replace(/[\s\-_/~&,]+/g, '');
+  const normTitle = String(doc.title || '')
+    .toLowerCase()
+    .replace(/[\s\-_/~&,.:;()]+/g, '');
+  return `${fam}::${doc.docType}::${normModel}::${normTitle}`;
+}
+
+function getTimestampSeconds(val: unknown): number {
+  if (!val) return 0;
+  if (val instanceof Date) return Math.floor(val.getTime() / 1000);
+  if (typeof val === 'object' && val !== null && 'seconds' in val) {
+    return Number((val as { seconds?: number }).seconds) || 0;
+  }
+  return 0;
+}
+
+/** Chooses the best copy between two duplicate docs (prefers more BOM items, then existing fileUrl, then newer) */
+export function pickPreferredDoc<
+  T extends {
+    id: string;
+    partCount?: number;
+    fileUrl?: string;
+    updatedAt?: unknown;
+    status?: KbStatus;
+  },
+>(a: T, b: T): T {
+  const aActive = a.status === 'active' ? 1 : 0;
+  const bActive = b.status === 'active' ? 1 : 0;
+  if (aActive !== bActive) return aActive > bActive ? a : b;
+
+  const aParts = Number(a.partCount) || 0;
+  const bParts = Number(b.partCount) || 0;
+  if (aParts !== bParts) return aParts > bParts ? a : b;
+
+  const aFile = a.fileUrl ? 1 : 0;
+  const bFile = b.fileUrl ? 1 : 0;
+  if (aFile !== bFile) return aFile > bFile ? a : b;
+
+  const aTime = getTimestampSeconds(a.updatedAt);
+  const bTime = getTimestampSeconds(b.updatedAt);
+  if (aTime !== bTime) return aTime > bTime ? a : b;
+
+  return a.id >= b.id ? a : b;
+}
+
+/** Returns IDs of redundant duplicate documents so only the best copy is kept */
+export function findDuplicateDocIds<
+  T extends {
+    id: string;
+    category: KbCategory;
+    docType: KbDocType;
+    modelCode?: string;
+    title?: string;
+    partCount?: number;
+    fileUrl?: string;
+    updatedAt?: unknown;
+    status?: KbStatus;
+  },
+>(docs: T[]): Set<string> {
+  const bestByKey = new Map<string, T>();
+  const duplicateIds = new Set<string>();
+  for (const d of docs) {
+    const key = getDocDedupKey(d);
+    const existing = bestByKey.get(key);
+    if (!existing) {
+      bestByKey.set(key, d);
+      continue;
+    }
+    const winner = pickPreferredDoc(existing, d);
+    const loser = winner.id === existing.id ? d : existing;
+    bestByKey.set(key, winner);
+    duplicateIds.add(loser.id);
+  }
+  return duplicateIds;
+}
+
+/** Filters a list down to one best copy per unique document key */
+export function deduplicateDocs<
+  T extends {
+    id: string;
+    category: KbCategory;
+    docType: KbDocType;
+    modelCode?: string;
+    title?: string;
+    partCount?: number;
+    fileUrl?: string;
+    updatedAt?: unknown;
+    status?: KbStatus;
+  },
+>(docs: T[]): T[] {
+  const dupIds = findDuplicateDocIds(docs);
+  return docs.filter((d) => !dupIds.has(d.id));
+}
+
 /** Maps any stored or legacy category string to the canonical EquipmentFamilyId */
 export function toCanonicalFamily(value: unknown):
   | 'SCX'

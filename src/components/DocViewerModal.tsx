@@ -1,9 +1,10 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { ExternalLink, MessageSquare, X } from 'lucide-react';
+import { AlertCircle, ExternalLink, MessageSquare, X } from 'lucide-react';
 import type { BomItem, KbDoc, UiLang } from '../types';
 import { formatCategory, formatDocType, formatVariation, getCopy } from '../lib/i18n';
+import { inferCanonicalVariation } from '../lib/validation';
 
 interface DocViewerModalProps {
   doc: KbDoc | null;
@@ -20,6 +21,28 @@ export const DocViewerModal: React.FC<DocViewerModalProps> = ({
   onClose,
   onAskAbout,
 }) => {
+  const [fileStatus, setFileStatus] = useState<'idle' | 'checking' | 'ok' | 'missing'>('idle');
+  const fileUrl = doc?.fileUrl || '';
+
+  useEffect(() => {
+    if (!fileUrl) {
+      setFileStatus('missing');
+      return;
+    }
+    let cancelled = false;
+    setFileStatus('checking');
+    fetch(fileUrl, { method: 'HEAD' })
+      .then((res) => {
+        if (!cancelled) setFileStatus(res.ok ? 'ok' : 'missing');
+      })
+      .catch(() => {
+        if (!cancelled) setFileStatus('missing');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [fileUrl]);
+
   if (!doc) return null;
   const t = getCopy(lang);
   const linkedBom = bomItems.filter((item) => item.docId === doc.id);
@@ -30,6 +53,7 @@ export const DocViewerModal: React.FC<DocViewerModalProps> = ({
     (/\.(xlsx|xls|xlsm|csv|tsv)$/i.test(doc.sourceFileName) ||
       doc.mimeType.includes('spreadsheet') ||
       doc.mimeType.includes('excel'));
+  const displayVariation = inferCanonicalVariation(doc.variation, doc.docType, doc.title);
 
   return (
     <div
@@ -56,11 +80,11 @@ export const DocViewerModal: React.FC<DocViewerModalProps> = ({
                   </span>
                 </>
               )}
-              {doc.variation && (
+              {displayVariation && (
                 <>
                   <span aria-hidden="true">·</span>
                   <span className="font-medium text-[#1b2b6e]">
-                    {formatVariation(doc.variation, lang)}
+                    {formatVariation(displayVariation, lang)}
                   </span>
                 </>
               )}
@@ -100,7 +124,7 @@ export const DocViewerModal: React.FC<DocViewerModalProps> = ({
           )}
 
           {/* Direct download bar for Excel / Spreadsheet files */}
-          {isSpreadsheet && (
+          {isSpreadsheet && fileStatus === 'ok' && (
             <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border border-slate-200 rounded-lg bg-slate-50">
               <span className="text-xs font-medium text-slate-700 truncate dir-auto">
                 {doc.sourceFileName}
@@ -118,8 +142,27 @@ export const DocViewerModal: React.FC<DocViewerModalProps> = ({
             </div>
           )}
 
+          {/* Friendly notice when original binary file is not stored on this server instance */}
+          {(isImage || isPdf || isSpreadsheet) && fileStatus === 'missing' && (
+            <div className="flex items-start gap-3 px-4 py-3.5 border border-amber-200 rounded-lg bg-amber-50/80 text-xs text-amber-900">
+              <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <p className="font-semibold">
+                  {lang === 'ar'
+                    ? 'نسخة المعاينة للملف الأصلي (PDF/صورة) غير متاحة على هذا السيرفر حالياً'
+                    : 'Original PDF/image preview file is not stored on this server instance'}
+                </p>
+                <p className="text-amber-800 leading-relaxed">
+                  {lang === 'ar'
+                    ? 'كل البيانات المستخرجة من المخطط (التوصيلات وجدول الـ BOM) محفوظة كاملة بالأسفل وتعمل في الدعم الذكي بشكل طبيعي. لإظهار نسخة PDF الأصلية مجدداً، يمكنك إعادة رفع الملف من صفحة الإدارة.'
+                    : 'All extracted wiring notes, terminals, and BOM items remain safely stored below and work in AI support. Re-upload the file from Admin if you need the original PDF preview here.'}
+                </p>
+              </div>
+            </div>
+          )}
+
           {/* Source file preview for images / PDFs */}
-          {(isImage || isPdf) && (
+          {(isImage || isPdf) && fileStatus === 'ok' && (
             <div className="border border-slate-200 rounded-lg overflow-hidden bg-slate-50">
               <div className="flex items-center justify-between px-4 py-2.5 border-b border-slate-200 bg-white">
                 <span className="text-xs font-medium text-slate-700">{t.previewTitle}</span>
@@ -139,6 +182,7 @@ export const DocViewerModal: React.FC<DocViewerModalProps> = ({
                     src={doc.fileUrl}
                     alt={doc.title}
                     referrerPolicy="no-referrer"
+                    onError={() => setFileStatus('missing')}
                     className="max-h-[420px] w-auto object-contain rounded border border-slate-200 bg-white"
                   />
                 </div>
