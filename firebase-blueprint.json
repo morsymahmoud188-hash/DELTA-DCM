@@ -212,6 +212,76 @@
         }
       },
       "required": ["role", "createdAt"]
+    },
+    "SiteStats": {
+      "title": "SiteStats",
+      "description": "Aggregate site visit counters (total session views and unique device views). Admin-only read; public strict +1 increment.",
+      "type": "object",
+      "properties": {
+        "totalViews": {
+          "type": "integer",
+          "description": "Total number of browser session visits"
+        },
+        "uniqueViews": {
+          "type": "integer",
+          "description": "Approximate count of unique browser/device visits"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest visit"
+        }
+      },
+      "required": ["totalViews", "uniqueViews", "createdAt", "updatedAt"]
+    },
+    "VisitorAccount": {
+      "title": "VisitorAccount",
+      "description": "PII record for a visitor who voluntarily signed in with Google/Gmail. Strictly readable only by the account owner or verified admins.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128,
+          "description": "Firebase Auth UID of the signed-in visitor"
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 160,
+          "description": "Verified Gmail / Google email address"
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Google account display name"
+        },
+        "photoUrl": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Google profile photo URL"
+        },
+        "visitCount": {
+          "type": "integer",
+          "description": "Total number of signed-in sessions recorded"
+        },
+        "firstSeenAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of first sign-in visit"
+        },
+        "lastSeenAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of most recent sign-in visit"
+        }
+      },
+      "required": ["uid", "email", "displayName", "photoUrl", "visitCount", "firstSeenAt", "lastSeenAt"]
     }
   },
   "firestore": {
@@ -226,6 +296,14 @@
     "/admins/{adminId}": {
       "schema": { "$ref": "#/entities/AdminRecord" },
       "description": "Administrator authorization markers."
+    },
+    "/site_stats/{statId}": {
+      "schema": { "$ref": "#/entities/SiteStats" },
+      "description": "Aggregate site visit counters readable exclusively by verified administrators."
+    },
+    "/visitor_accounts/{userId}": {
+      "schema": { "$ref": "#/entities/VisitorAccount" },
+      "description": "Signed-in Google/Gmail visitor records strictly isolated to owner get and admin read/list."
     }
   }
 }

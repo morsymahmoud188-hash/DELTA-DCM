@@ -1,12 +1,17 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { onAuthStateChanged, type User } from 'firebase/auth';
+import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import { motion } from 'framer-motion';
-import { Check, Share2 } from 'lucide-react';
+import { Check, LogIn, LogOut, Share2 } from 'lucide-react';
 import {
   auth,
+  googleProvider,
   PRIMARY_ADMIN_EMAIL,
   testFirestoreConnection,
 } from './lib/firebase';
+import {
+  recordAnonymousVisit,
+  recordSignedInVisit,
+} from './lib/analyticsService';
 import {
   fetchPublicKb,
   listActiveBomItems,
@@ -25,6 +30,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { EquipmentBrowserView } from './components/EquipmentBrowserView';
 import { SupportChatView } from './components/SupportChatView';
 import { AdminUploadStudio } from './components/AdminUploadStudio';
+import { VisitorAnalyticsPanel } from './components/VisitorAnalyticsPanel';
 import { DocViewerModal } from './components/DocViewerModal';
 
 export default function App() {
@@ -51,6 +57,7 @@ export default function App() {
   const [pendingPrompt, setPendingPrompt] = useState('');
   const [uploadPreset, setUploadPreset] = useState<UploadPreset | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
+  const signInInFlightRef = useRef(false);
 
   const t = getCopy(lang);
   const isAdmin = Boolean(
@@ -78,9 +85,35 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (!authReady) return;
+    recordAnonymousVisit();
+  }, [authReady]);
+
+  useEffect(() => {
+    if (!authReady || !user || !user.emailVerified) return;
+    recordSignedInVisit(user);
+  }, [authReady, user]);
+
+  useEffect(() => {
     if (!authReady || !isAdmin) return;
     testFirestoreConnection();
   }, [authReady, isAdmin]);
+
+  const handleQuickGoogleAuth = async () => {
+    if (user) {
+      await signOut(auth).catch(() => {});
+      return;
+    }
+    if (signInInFlightRef.current) return;
+    signInInFlightRef.current = true;
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch {
+      // user closed popup or cancelled silently
+    } finally {
+      signInInFlightRef.current = false;
+    }
+  };
 
   const loadKnowledgeBase = useCallback(async (options?: { silent?: boolean }) => {
     const silent = Boolean(options?.silent);
@@ -188,6 +221,7 @@ export default function App() {
         { id: 'equipment', label: t.navEquipment },
         { id: 'support', label: t.navSupport },
         { id: 'admin', label: t.navAdmin },
+        { id: 'analytics', label: lang === 'ar' ? 'الزوار' : 'Visitors' },
       ]
     : [
         { id: 'equipment', label: t.navEquipment },
@@ -242,8 +276,55 @@ export default function App() {
               })}
             </nav>
 
-            {/* Zone 3: Language Switch + Primary Action */}
+            {/* Zone 3: Account + Language Switch + Primary Action */}
             <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleQuickGoogleAuth}
+                title={
+                  user
+                    ? `${user.email || ''} — ${lang === 'ar' ? 'تسجيل الخروج' : 'Sign out'}`
+                    : lang === 'ar'
+                      ? 'دخول بـ Google'
+                      : 'Sign in with Google'
+                }
+                aria-label={
+                  user
+                    ? lang === 'ar'
+                      ? 'تسجيل الخروج'
+                      : 'Sign out'
+                    : lang === 'ar'
+                      ? 'دخول بـ Google'
+                      : 'Sign in with Google'
+                }
+                className="inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-2 rounded-xl border border-white/15 bg-white/[0.06] hover:bg-white/[0.12] text-slate-100 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {user ? (
+                  <>
+                    {user.photoURL ? (
+                      <img
+                        src={user.photoURL}
+                        alt={user.displayName || 'Account'}
+                        referrerPolicy="no-referrer"
+                        className="w-4 h-4 rounded-full object-cover"
+                      />
+                    ) : (
+                      <LogOut className="w-3.5 h-3.5 text-emerald-300" />
+                    )}
+                    <span className="hidden md:inline max-w-[96px] truncate">
+                      {user.displayName?.split(' ')[0] || (lang === 'ar' ? 'حسابي' : 'Account')}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <LogIn className="w-3.5 h-3.5 text-slate-300" />
+                    <span className="hidden md:inline">
+                      {lang === 'ar' ? 'دخول' : 'Sign in'}
+                    </span>
+                  </>
+                )}
+              </button>
+
               <button
                 type="button"
                 onClick={() => setLang((prev) => (prev === 'ar' ? 'en' : 'ar'))}
@@ -326,6 +407,14 @@ export default function App() {
                 onRefresh={loadKnowledgeBase}
                 onSelectDoc={setSelectedDoc}
               />
+            </div>
+          )}
+
+          {view === 'analytics' && isAdmin && (
+            <div className="bg-slate-50 text-slate-900 min-h-[calc(100vh-4rem)]">
+              <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8">
+                <VisitorAnalyticsPanel lang={lang} />
+              </div>
             </div>
           )}
         </main>

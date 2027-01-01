@@ -307,7 +307,7 @@ export interface ChatMessage {
   error?: boolean;
 }
 
-export type AppView = 'equipment' | 'support' | 'admin';
+export type AppView = 'equipment' | 'support' | 'admin' | 'analytics';
 
 export type ModelSubTab = 'bom' | 'wiring' | 'layout' | 'manuals' | 'ask';
 

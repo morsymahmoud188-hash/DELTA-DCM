@@ -3,6 +3,7 @@ import type { User } from 'firebase/auth';
 import { signInWithPopup, signOut } from 'firebase/auth';
 import {
   Archive,
+  BarChart3,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -15,6 +16,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
+import { VisitorAnalyticsPanel } from './VisitorAnalyticsPanel';
 import { auth, googleProvider, PRIMARY_ADMIN_EMAIL } from '../lib/firebase';
 import {
   createKbDocWithBom,
@@ -56,7 +58,7 @@ interface AdminUploadStudioProps {
   onSelectDoc: (doc: KbDoc) => void;
 }
 
-type AdminTab = 'upload' | 'paste_bom' | 'manual';
+type AdminTab = 'upload' | 'paste_bom' | 'manual' | 'analytics';
 
 interface BulkQueueItem {
   localId: string;
@@ -839,7 +841,18 @@ export const AdminUploadStudio: React.FC<AdminUploadStudioProps> = ({
           </h1>
           <p className="text-sm text-slate-600 max-w-2xl">{t.adminSub}</p>
         </div>
-        <div className="flex items-center gap-3 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              setTab('analytics');
+              clearFeedback();
+            }}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1b2b6e] text-white text-xs font-semibold hover:bg-[#142052] whitespace-nowrap transition-colors"
+          >
+            <BarChart3 className="w-3.5 h-3.5" />
+            {lang === 'ar' ? 'إحصائيات الزوار والـ Gmail' : 'Visitors & Gmail'}
+          </button>
           {adminDocs.length === 0 && (
             <button
               type="button"
@@ -920,6 +933,21 @@ export const AdminUploadStudio: React.FC<AdminUploadStudioProps> = ({
         >
           <FilePlus2 className="w-3.5 h-3.5" />
           {t.tabManualNote}
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setTab('analytics');
+            clearFeedback();
+          }}
+          className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium rounded-md whitespace-nowrap transition-colors ${
+            tab === 'analytics'
+              ? 'bg-white text-[#1b2b6e] shadow-sm'
+              : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <BarChart3 className="w-3.5 h-3.5" />
+          {lang === 'ar' ? 'إحصائيات الزوار' : 'Visitor Analytics'}
         </button>
       </div>
 
@@ -1692,6 +1720,9 @@ export const AdminUploadStudio: React.FC<AdminUploadStudioProps> = ({
           </div>
         </form>
       )}
+
+      {/* Tab 4: Private Admin Visitor & Gmail Analytics */}
+      {tab === 'analytics' && <VisitorAnalyticsPanel lang={lang} />}
 
       {/* Existing Saved Documents Management Table */}
       <div className="space-y-3 pt-4 border-t border-slate-200">
