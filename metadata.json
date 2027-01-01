@@ -1,6 +1,6 @@
 {
   "name": "Delta DCM AI Technical Support",
   "description": "AI-powered technical support portal and knowledge base for SCX controllers, chillers, fan coil units, AHUs, bills of materials, and wiring diagrams.",
-  "requestFramePermissions": [],
+  "requestFramePermissions": ["microphone"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

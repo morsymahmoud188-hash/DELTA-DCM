@@ -1,9 +1,17 @@
 import { VARIATION_PRESETS, type KbCategory, type KbDocType, type UiLang } from '../types';
 
 export const ASSETS = {
-  heroHvac: '/src/assets/images/delta_hero_hvac_1798661178715.jpg',
-  scxPanel: '/src/assets/images/scx_control_panel_1798661178819.jpg',
+  heroHvac: '/src/assets/images/hero_flagship_dark_1798814881979.jpg',
+  scxPanel: '/src/assets/images/fam_ux_dark_1798814884674.jpg',
   chillerDiagram: '/src/assets/images/chiller_ahu_diagram_1798661179475.jpg',
+  famScx: '/src/assets/images/fam_scx_cinematic_1798814884855.jpg',
+  famChx: '/src/assets/images/fam_chx_chiller_1798713830855.jpg',
+  famChw: '/src/assets/images/fam_chw_dark_1798814884421.jpg',
+  famUw: '/src/assets/images/fam_uw_dark_1798814884785.jpg',
+  famUx: '/src/assets/images/fam_ux_dark_1798814884674.jpg',
+  famAhu: '/src/assets/images/fam_ahu_housing_1798713831830.jpg',
+  famFcu: '/src/assets/images/fam_fcu_unit_1798713831021.jpg',
+  famUceh: '/src/assets/images/fam_uceh_dark_1798814884213.jpg',
 };
 
 export function formatDocType(type: KbDocType, lang: UiLang): string {
@@ -85,11 +93,12 @@ export function getCopy(lang: UiLang) {
       partsLoaded: 'بند BOM',
       modelsCount: 'موديل',
       askPlaceholder:
-        'اكتب سؤالك الفني... مثلاً: ما هي توصيلة SCX 3006؟ أو كود قطعة في Bill of Materials؟',
+        'اكتب أو اسأل بالمايك... مثال: أرقام أطراف الثرموستات لـ SCX 3006؟ أو مواصفات قاطع 10006؟',
+      voiceAskBtn: 'اسأل بالمايك (عربي / EN)',
       sendBtn: 'إرسال',
       stopBtn: 'إيقاف',
       clearChat: 'محادثة جديدة',
-      thinkingText: 'جارٍ البحث في قاعدة البيانات الهندسية...',
+      thinkingText: 'جارٍ استخراج الأرقام والمواصفات الدقيقة...',
       sourcesLabel: 'المصادر المعتمدة',
       copyAnswer: 'نسخ الإجابة',
       copiedAnswer: 'تم النسخ',
@@ -158,10 +167,10 @@ export function getCopy(lang: UiLang) {
       openOriginal: 'فتح الملف في تبويب جديد',
       footerText: 'Delta DCM AI Technical Support · دليل الماكينات والدعم الفني الذكي',
       starterQuestions: [
-        'ما هي توصيلة مخارج SCX 3006؟',
-        'اعرض لي جدول الـ Bill of Materials لموديل SCX 4006',
-        'ما هي حساسات الحرارة ومواصفاتها في هذا الموديل؟',
-        'اشرح متطلبات التغذية الكهربائية والحمايات في المخطط',
+        'ما هي أرقام أطراف التوصيل (Terminals) لـ SCX 3006؟',
+        'ما هي مواصفات الكهرباء والكمبريسور والكابل لموديل SCX 4006؟',
+        'أعطني بيانات القاطع الرئيسي والبارة النحاسية لموديل 10006',
+        'ما هي مقاسات الكابلات والكونتاكتور لمحرك 7.5 kW؟',
       ],
     };
   }
@@ -198,11 +207,12 @@ export function getCopy(lang: UiLang) {
     partsLoaded: 'BOM items',
     modelsCount: 'models',
     askPlaceholder:
-      'Ask a technical question... e.g. Wiring terminals for SCX 3006? Or part number in BOM?',
+      'Type or tap the mic... e.g. Thermostat terminals for SCX 3006? Or electrical specs for 10006?',
+    voiceAskBtn: 'Ask by Voice (EN / AR)',
     sendBtn: 'Send',
     stopBtn: 'Stop',
     clearChat: 'New Chat',
-    thinkingText: 'Searching the engineering knowledge base...',
+    thinkingText: 'Retrieving exact numbers and specifications...',
     sourcesLabel: 'Referenced Sources',
     copyAnswer: 'Copy Answer',
     copiedAnswer: 'Copied',
@@ -271,10 +281,10 @@ export function getCopy(lang: UiLang) {
     openOriginal: 'Open Original File',
     footerText: 'Delta DCM AI Technical Support · Equipment & Model Knowledge Base',
     starterQuestions: [
-      'What are the wiring terminals for SCX 3006?',
-      'Show the Bill of Materials table for SCX 4006',
-      'What sensors and ratings are specified for this model?',
-      'Explain power supply voltage and breaker protection specs',
+      'What are the exact terminal numbers for SCX 3006?',
+      'Give compressor FLA, cable size, and contactor for SCX 4006',
+      'What are the main breaker and busbar specs for 10006?',
+      'What contactor, overload, and cable fit a 7.5 kW motor?',
     ],
   };
 }

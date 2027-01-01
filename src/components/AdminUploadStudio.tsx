@@ -81,6 +81,8 @@ export const AdminUploadStudio: React.FC<AdminUploadStudioProps> = ({
 }) => {
   const t = getCopy(lang);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const queueRef = useRef<HTMLDivElement | null>(null);
+  const pendingPresetRef = useRef<UploadPreset | null>(null);
 
   const [tab, setTab] = useState<AdminTab>('upload');
   const [authError, setAuthError] = useState('');
@@ -191,7 +193,11 @@ export const AdminUploadStudio: React.FC<AdminUploadStudioProps> = ({
     setErrorMessage('');
   };
 
-  const extractSingleFile = async (file: File, localId: string) => {
+  const extractSingleFile = async (
+    file: File,
+    localId: string,
+    presetOverride?: UploadPreset | null,
+  ) => {
     try {
       const formData = new FormData();
       formData.append('file', file);
@@ -238,13 +244,14 @@ export const AdminUploadStudio: React.FC<AdminUploadStudioProps> = ({
         throw new Error(data?.error || 'Failed to analyze file.');
       }
 
+      const effectivePreset = presetOverride ?? activePreset;
       const rawCategory = String(data.category || '').trim();
       const detectedCategory: UploadCategoryId =
-        activePreset?.family ||
+        effectivePreset?.family ||
         (rawCategory.toLowerCase() === 'general' ? 'General' : toCanonicalFamily(rawCategory || 'SCX'));
-      const detectedDocType = activePreset?.docType || data.docType || 'wiring_diagram';
-      const detectedModel = activePreset?.modelCode || String(data.modelCode || '').trim();
-      const detectedVariation = activePreset?.variation ?? String(data.variation || '').trim();
+      const detectedDocType = effectivePreset?.docType || data.docType || 'wiring_diagram';
+      const detectedModel = effectivePreset?.modelCode || String(data.modelCode || '').trim();
+      const detectedVariation = effectivePreset?.variation ?? String(data.variation || '').trim();
       const tags = Array.isArray(data.tags) ? data.tags : [];
 
       setQueue((prev) =>
@@ -296,10 +303,15 @@ export const AdminUploadStudio: React.FC<AdminUploadStudioProps> = ({
   };
 
   // Accept 1 or MANY files at once and process sequentially to respect API limits
-  const handleFilesSelected = async (fileList: FileList | File[]) => {
+  const handleFilesSelected = async (
+    fileList: FileList | File[],
+    presetOverride?: UploadPreset | null,
+  ) => {
     const files = Array.from(fileList);
     if (files.length === 0) return;
     clearFeedback();
+    const effectivePreset = presetOverride ?? pendingPresetRef.current ?? activePreset;
+    pendingPresetRef.current = null;
 
     const newItems: { file: File; localId: string }[] = files.map((file, idx) => ({
       file,
@@ -317,8 +329,12 @@ export const AdminUploadStudio: React.FC<AdminUploadStudioProps> = ({
       ...prev,
     ]);
 
+    setTimeout(() => {
+      queueRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }, 80);
+
     for (const { file, localId } of newItems) {
-      await extractSingleFile(file, localId);
+      await extractSingleFile(file, localId, effectivePreset);
     }
   };
 
@@ -428,6 +444,30 @@ export const AdminUploadStudio: React.FC<AdminUploadStudioProps> = ({
         ),
       );
       return false;
+    }
+  };
+
+  const handlePublishSingle = async (item: BulkQueueItem) => {
+    if (!item.result) return;
+    clearFeedback();
+    const ok = await publishQueueItem(item);
+    if (ok) {
+      await onRefresh();
+      const targetLabel =
+        item.result.category === 'General'
+          ? formatCategory('General', lang)
+          : `${item.result.category}${item.result.modelCode ? ` / ${item.result.modelCode}` : ''}`;
+      setStatusMessage(
+        lang === 'ar'
+          ? `تم حفظ ونشر "${item.result.title}" بنجاح داخل ${targetLabel}.`
+          : `Saved and published "${item.result.title}" under ${targetLabel}.`,
+      );
+    } else {
+      setErrorMessage(
+        lang === 'ar'
+          ? `تعذّر حفظ "${item.fileName}". راجع رسالة الخطأ بالأسفل ثم أعد المحاولة.`
+          : `Failed to save "${item.fileName}". Check the error below and retry.`,
+      );
     }
   };
 
@@ -902,7 +942,14 @@ export const AdminUploadStudio: React.FC<AdminUploadStudioProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  setActivePreset({ family: 'General', docType: 'datasheet', modelCode: '', variation: '' });
+                  const generalPreset: UploadPreset = {
+                    family: 'General',
+                    docType: 'datasheet',
+                    modelCode: '',
+                    variation: '',
+                  };
+                  pendingPresetRef.current = generalPreset;
+                  setActivePreset(generalPreset);
                   fileInputRef.current?.click();
                 }}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1e6b34] text-white text-xs font-medium hover:bg-[#175529] whitespace-nowrap shrink-0"
@@ -990,7 +1037,7 @@ export const AdminUploadStudio: React.FC<AdminUploadStudioProps> = ({
 
           {/* Bulk Auto-Sort Review Queue */}
           {queue.length > 0 && (
-            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div ref={queueRef} className="bg-white border-2 border-[#1b2b6e]/25 rounded-xl overflow-hidden">
               <div className="px-5 py-4 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3">
                 <div className="text-xs text-slate-700 space-x-2 rtl:space-x-reverse tabular-nums">
                   <strong className="text-sm text-slate-900">
@@ -1101,14 +1148,14 @@ export const AdminUploadStudio: React.FC<AdminUploadStudioProps> = ({
                             {t.analyzing}
                           </div>
                         ) : item.status === 'error' ? (
-                          <div className="flex items-center gap-3 text-xs text-red-700 shrink-0">
-                            <span className="max-w-xs truncate">{item.error}</span>
+                          <div className="flex items-start gap-3 text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2 max-w-md">
+                            <span className="leading-relaxed break-words">{item.error}</span>
                             <button
                               type="button"
                               onClick={() =>
                                 setQueue((prev) => prev.filter((q) => q.localId !== item.localId))
                               }
-                              className="p-1 text-slate-400 hover:text-red-600"
+                              className="p-1 text-red-400 hover:text-red-700 shrink-0"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -1199,14 +1246,16 @@ export const AdminUploadStudio: React.FC<AdminUploadStudioProps> = ({
                                 <button
                                   type="button"
                                   disabled={item.status === 'publishing'}
-                                  onClick={() => publishQueueItem(item)}
-                                  className="px-3 py-1.5 rounded-md bg-[#1b2b6e] text-white text-xs font-medium hover:bg-[#142052] disabled:opacity-50"
+                                  onClick={() => handlePublishSingle(item)}
+                                  className="px-3.5 py-1.5 rounded-md bg-[#1e6b34] text-white text-xs font-medium hover:bg-[#175529] disabled:opacity-50 whitespace-nowrap"
                                 >
                                   {item.status === 'publishing'
-                                    ? '...'
+                                    ? lang === 'ar'
+                                      ? 'جارٍ الحفظ...'
+                                      : 'Saving...'
                                     : lang === 'ar'
-                                      ? 'حفظ'
-                                      : 'Save'}
+                                      ? 'حفظ ونشر'
+                                      : 'Save & Publish'}
                                 </button>
                                 <button
                                   type="button"

@@ -29,8 +29,9 @@ try {
 
 app.use(express.json({ limit: '6mb' }));
 
-// Lazily initialized server-side Gemini client so startup never warns/throws before key injection
+// Lazily initialized server-side Gemini clients so startup never warns/throws before key injection
 let cachedAi: GoogleGenAI | null = null;
+let cachedAudioAi: GoogleGenAI | null = null;
 let cachedKey = '';
 function getCleanApiKey(): string {
   return (process.env.GEMINI_API_KEY || '').trim().replace(/^["']|["']$/g, '');
@@ -43,8 +44,17 @@ function getAiClient(): GoogleGenAI {
       apiKey: key,
       httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
     });
+    cachedAudioAi = new GoogleGenAI({
+      apiKey: key,
+      apiVersion: 'v1beta',
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
   }
   return cachedAi;
+}
+function getAudioAiClient(): GoogleGenAI {
+  getAiClient();
+  return cachedAudioAi!;
 }
 
 const ALLOWED_EXTENSIONS = new Set([
@@ -408,7 +418,7 @@ app.post('/api/extract-document', upload.single('file'), async (req, res) => {
     } else if (isExcel) {
       const workbook = XLSX.read(file.buffer, { type: 'buffer', cellDates: true });
       const sheetBlocks: string[] = [];
-      for (const sheetName of workbook.SheetNames.slice(0, 12)) {
+      for (const sheetName of workbook.SheetNames.slice(0, 50)) {
         const sheet = workbook.Sheets[sheetName];
         if (!sheet) continue;
         const csv = XLSX.utils.sheet_to_csv(sheet, { blankrows: false }).trim();
@@ -504,13 +514,62 @@ app.post('/api/extract-document', upload.single('file'), async (req, res) => {
   }
 });
 
-// Keyword scoring helper to select the most relevant KB docs & BOM rows
+// Keyword scoring + Arabic↔English HVAC synonym expansion so Arabic questions hit English diagrams/BOMs
+const HVAC_SYNONYMS: [RegExp, string[]][] = [
+  [/ثرموستات|تيرموستات|thermostat/i, ['thermostat', 'temp', 'temperature', 't1', 't2', 'sensor', 'room', 'ntc', 'ai', 'di', 'tb']],
+  [/اطراف|أطراف|طرف|ارقام|أرقام|رقم|بن|pin|terminal|terminals/i, ['terminal', 'tb', 'x1', 'x2', 'di', 'do', 'ai', 'ao', 'wire', 'no', 'nc', 'com']],
+  [/توصيل|توصيلة|توصيلات|واير|وايرنج|اسلاك|أسلاك|سلك|wiring/i, ['wiring', 'diagram', 'schematic', 'terminal', 'tb', 'cable', 'connection', 'wire']],
+  [/قاطع|بريكر|سيركوت|مفتاح|breaker|mccb|mcb/i, ['breaker', 'mccb', 'mcb', 'cb', 'lv5', 'nsx', 'protection', 'amp']],
+  [/كونتاكتور|contactor/i, ['contactor', 'cc', 'ccf', 'km', 'amp', 'coil']],
+  [/اوفرلود|أوفرلود|حماية|overload/i, ['overload', 'ol', 'olc', 'olf', 'relay', 'thermal']],
+  [/كابل|كابلات|سلك|مقطع|cable/i, ['cable', 'mm2', 'mm²', 'size', 'wire', 'power']],
+  [/كمبريسور|كومبريسور|ضاغط|compressor/i, ['compressor', 'comp', 'fla', 'cc', 'olc', 'rla']],
+  [/مروحة|مراوح|كوندنسر|fan|axial|plug/i, ['fan', 'condenser', 'axial', 'plug', 'ccf', 'olf', 'diameter']],
+  [/سخان|سخانات|هيتر|heater|كرانك/i, ['heater', 'crankcase', 'cch', 'watt', 'ohm', 'resistance']],
+  [/هوت جاز|hot\s*gas/i, ['hot', 'gas', 'hgv', 'solenoid', 'bypass', 'valve']],
+  [/حساس|حساسات|سنسور|sensor/i, ['sensor', 'ntc', 'pt100', 'pressure', 'transducer', 'temp', 'ai']],
+  [/بارة|باص\s*بار|نحاس|busbar/i, ['busbar', 'copper', 'bar', 'length']],
+  [/بوردة|كنترول|تحكم|كارته|controller|board|scx/i, ['controller', 'scx', 'di', 'do', 'ai', 'ao', '24vac', 'modbus', 'relay']],
+  [/مكونات|قطع|بيل|جدول|كود|اكواد|bom|part/i, ['bom', 'part', 'qty', 'quantity', 'manufacturer', 'tag', 'ref']],
+  [/موتور|محرك|جاماك|motor|gamak/i, ['gamak', 'motor', 'kw', 'hp', 'delta', 'star', 'fla']],
+  [/فولت|كهرباء|تغذية|باور|امبير|أمبير|قدرة|power|volt|amp|fla/i, ['voltage', '24vac', '230v', '380v', '400v', 'fla', 'amp', 'power', 'supply']],
+  [/فالف|صمام|بلف|valve|actuator/i, ['valve', 'solenoid', 'actuator', 'damper', 'exv']],
+  [/ريليه|ريلاي|relay/i, ['relay', 'coil', 'no', 'nc', 'com', 'ka']],
+  [/يو\s*اكس|باكدج|packaged|\bux\b/i, ['ux', 'packaged', 'scx', 'wiring']],
+  [/سبليت|split/i, ['split', 'scx', 'ahu']],
+  [/كوبرا|copra|\bdx\b|دايركت|مباشر/i, ['copra', 'dx', 'direct', 'expansion', 'ahu', 'modbus']],
+  [/تشيلد|شيلد|مياه\s*مثلجة|chilled|vrf|vrv/i, ['chilled', 'water', 'vrf', 'vrv', 'ahu', '0-10v', 'analog', 'gnd', 'modbus']],
+  [/مودباس|انالوج|أنالوج|modbus|analog|0-10|gnd/i, ['modbus', 'rs-485', '0-10v', 'analog', 'gnd', 'run', 'signals']],
+];
+
+const SCX_SHARED_WIRING_GROUPS: string[][] = [
+  ['656', '906', '1006', '1206'],
+  ['1406', '1806', '2006'],
+  ['2406', '3006'],
+  ['4006'],
+  ['4806', '6006'],
+  ['8006'],
+  ['10006', '12006'],
+];
+
+function extractModelNumbers(text: string): string[] {
+  const matches = text.match(/\b\d{3,5}\b/g);
+  return matches ? Array.from(new Set(matches)) : [];
+}
+
 function tokenizeQuery(q: string): string[] {
-  return q
+  const base = q
     .toLowerCase()
     .replace(/[^\p{L}\p{N}\-_.]/gu, ' ')
     .split(/\s+/)
     .filter((w) => w.length >= 2);
+  const expanded = new Set<string>(base);
+  for (const [re, syns] of HVAC_SYNONYMS) {
+    if (re.test(q)) {
+      syns.forEach((s) => expanded.add(s));
+    }
+  }
+  return Array.from(expanded);
 }
 
 function scoreText(text: string, tokens: string[]): number {
@@ -519,11 +578,60 @@ function scoreText(text: string, tokens: string[]): number {
   let score = 0;
   for (const tok of tokens) {
     if (lower.includes(tok)) {
-      score += tok.length >= 4 ? 3 : 1;
+      score += /^\d{3,5}$/.test(tok) ? 14 : tok.length >= 4 ? 3 : 1;
     }
   }
   return score;
 }
+
+// Gemini Audio Transcription Endpoint (uses v1beta gemini-3.5-transcribe)
+app.post('/api/transcribe-audio', upload.single('audio'), async (req, res) => {
+  try {
+    if (!getCleanApiKey()) {
+      res.status(500).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+      return;
+    }
+    const file = req.file;
+    if (!file || !file.buffer?.length) {
+      res.status(400).json({ error: 'No audio recording was received.' });
+      return;
+    }
+    const langHint = req.body?.lang === 'ar' ? 'Arabic (Egyptian/Technical) with English HVAC terms' : 'English (with optional Arabic HVAC terms)';
+    const rawMime = (file.mimetype || 'audio/webm').split(';')[0].trim().toLowerCase();
+    const safeMime = ['audio/webm', 'audio/mp4', 'audio/ogg', 'audio/wav', 'audio/mpeg', 'audio/mp3', 'audio/aac'].includes(rawMime)
+      ? rawMime === 'audio/mp3'
+        ? 'audio/mpeg'
+        : rawMime
+      : 'audio/webm';
+
+    const interaction = await getAudioAiClient().interactions.create({
+      model: 'gemini-3.5-transcribe',
+      input: [
+        {
+          type: 'audio',
+          data: file.buffer.toString('base64'),
+          mime_type: safeMime,
+        },
+        {
+          type: 'text',
+          text: `Transcribe this spoken HVAC technical support question verbatim (${langHint}). Keep model codes (e.g., SCX 3006, CHX 10006, AHU, FCU, Plug Fan), electrical symbols (MCCB, DI1, DO1, AI1, TB1, FLA, kW), and numbers exact. Return ONLY the clean transcribed question text with no quotes or commentary.`,
+        },
+      ],
+      store: false,
+    });
+
+    const text = (interaction.output_text || '').trim();
+    if (!text) {
+      res.status(422).json({ error: 'Could not transcribe audio clearly. Please try again.' });
+      return;
+    }
+    res.json({ text });
+  } catch (err) {
+    const info = safeErrorDetails(err);
+    console.error('transcribe-audio error:', err);
+    res.status(info.status).json({ error: info.message });
+  }
+});
 
 // Streaming Technical Support Chat Endpoint (SSE)
 app.post('/api/support-chat', async (req, res) => {
@@ -550,10 +658,20 @@ app.post('/api/support-chat', async (req, res) => {
     const qTokens = tokenizeQuery(cleanQuestion);
     const cleanModelFilter = String(modelFilter || '').trim().toLowerCase();
 
-    // Filter docs optionally by equipment family & model
+    const isUxQuery =
+      categoryFilter === 'UX' || /\bux\b|يو\s*اكس|باكدج|packaged/i.test(cleanQuestion);
+    const isBomOnlyQuery =
+      /(?:bom|بيل|مكونات|قطع\s*غيار|bill of material)/i.test(cleanQuestion) &&
+      !/(?:wiring|واير|توصيل|ثرموستات|thermostat|اطراف|أطراف|terminal|مخطط)/i.test(cleanQuestion);
+
+    // Filter docs optionally by equipment family & model (UX shares SCX wiring diagrams, never SCX BOMs)
     const eligibleDocs = Array.isArray(docs)
       ? docs.filter((d: any) => {
-          const catOk = categoryFilter === 'All' || d.category === categoryFilter;
+          const catOk =
+            categoryFilter === 'All' ||
+            d.category === categoryFilter ||
+            d.id === 'wb_ref_general_electrical' ||
+            (categoryFilter === 'UX' && d.category === 'SCX' && d.docType === 'wiring_diagram');
           const modelOk =
             !cleanModelFilter ||
             String(d.modelCode || '').trim().toLowerCase() === cleanModelFilter;
@@ -563,23 +681,51 @@ app.post('/api/support-chat', async (req, res) => {
     const allowedDocIds = new Set(eligibleDocs.map((d: any) => d.id));
     const eligibleBom = Array.isArray(bomItems)
       ? bomItems.filter((b: any) => {
+          if (isUxQuery && isBomOnlyQuery && b.category !== 'UX') return false;
           if (cleanModelFilter) return allowedDocIds.has(b.docId);
           return categoryFilter === 'All' || b.category === categoryFilter;
         })
       : [];
 
-    // Rank docs by relevance (fallback: include recent docs if no exact keyword hit)
+    // Rank docs by relevance with strong exact-model & SCX/UX shared wiring group boosts
+    const queriedModels = extractModelNumbers(cleanQuestion);
+    const expandedModels = new Set<string>(queriedModels);
+    for (const qm of queriedModels) {
+      const grp = SCX_SHARED_WIRING_GROUPS.find((g) => g.includes(qm));
+      if (grp) grp.forEach((sib) => expandedModels.add(sib));
+    }
+
     const rankedDocs = eligibleDocs
-      .map((d: any) => ({
-        doc: d,
-        score:
-          scoreText(
-            `${d.title || ''} ${d.modelCode || ''} ${d.category || ''} ${(d.tags || []).join(' ')} ${d.summary || ''} ${String(d.extractedText || '').slice(0, 6000)}`,
-            qTokens,
-          ) + (categoryFilter !== 'All' && d.category === categoryFilter ? 2 : 0),
-      }))
+      .map((d: any) => {
+        const docModel = String(d.modelCode || '').trim().toLowerCase();
+        const docHaystack = `${d.title || ''} ${d.modelCode || ''} ${d.category || ''} ${(d.tags || []).join(' ')} ${d.summary || ''} ${String(d.extractedText || '').slice(0, 24000)}`;
+        let score = scoreText(docHaystack, qTokens);
+        if (categoryFilter !== 'All' && d.category === categoryFilter) score += 2;
+        if (isUxQuery && d.category === 'SCX' && d.docType === 'wiring_diagram') {
+          score += 10;
+        }
+        if (isUxQuery && d.category === 'SCX' && d.docType === 'bom' && isBomOnlyQuery) {
+          score -= 15;
+        }
+        if (queriedModels.length > 0) {
+          if (queriedModels.includes(docModel)) {
+            score += 30;
+          } else {
+            const titleAndModel = `${d.modelCode || ''} ${d.title || ''}`;
+            for (const em of expandedModels) {
+              if (new RegExp(`\\b${em}\\b`).test(titleAndModel)) {
+                score += queriedModels.includes(em) ? 24 : 14;
+                break;
+              }
+            }
+          }
+        }
+        // Always gently boost general reference doc so sizing questions (Gamak/Fans/Heaters) stay grounded
+        if (d.id === 'wb_ref_general_electrical') score += 3;
+        return { doc: d, score };
+      })
       .sort((a: any, b: any) => b.score - a.score)
-      .slice(0, 8);
+      .slice(0, 10);
 
     const rankedBom = eligibleBom
       .map((b: any) => ({
@@ -590,14 +736,14 @@ app.post('/api/support-chat', async (req, res) => {
         ),
       }))
       .sort((a: any, b: any) => b.score - a.score)
-      .slice(0, 60);
+      .slice(0, 80);
 
-    // Build compact structured grounding context
+    // Build structured grounding context preserving full terminal & specification tables
     const docBlocks = rankedDocs.map(({ doc: d }: any, idx: number) => {
-      const content = String(d.extractedText || '').slice(0, 14000);
+      const content = String(d.extractedText || '').slice(0, 28000);
       return [
         `[DOC ${idx + 1}] Title: ${d.title}`,
-        `Category: ${d.category} | Type: ${d.docType} | Model: ${d.modelCode || 'N/A'} | Variation: ${d.variation || 'Standard'} | File: ${d.sourceFileName || 'Manual Entry'}`,
+        `Category: ${d.category} | Type: ${d.docType} | Model: ${d.modelCode || 'N/A'} | Variation: ${d.variation || 'Standard'} | Source: ${d.sourceFileName || 'Technical Entry'}`,
         d.summary ? `Summary: ${d.summary}` : '',
         content ? `Content:\n${content}` : '',
       ]
@@ -618,27 +764,29 @@ app.post('/api/support-chat', async (req, res) => {
           ].join('\n')
         : '';
 
-    const availableCats = Array.from(new Set(eligibleDocs.map((d: any) => d.category))).join(', ');
-
     const contextString =
       docBlocks.length > 0 || bomBlock
         ? `${docBlocks.join('\n\n---\n\n')}${bomBlock ? `\n\n---\n\n${bomBlock}` : ''}`
         : 'NO DOCUMENTS HAVE BEEN UPLOADED TO THE KNOWLEDGE BASE YET.';
 
     const systemInstruction = [
-      'You are "Delta DCM AI Technical Support", an authoritative HVAC & BMS/SCX field technical support engineer.',
-      'Your knowledge covers ONLY what is provided in the Delta DCM Knowledge Base below (Bills of Materials, SCX wiring diagrams, Chillers, Fan Coil Units / FCUs, Air Handling Units / AHUs, and manuals).',
+      'You are "Delta DCM AI Technical Support", an expert HVAC & BMS/SCX electrical controls engineer.',
+      'Your answers come strictly from the Delta DCM Knowledge Base provided below.',
       'LANGUAGE RULE:',
-      '- Respond in the same language as the user question (clear, practical Arabic if asked in Arabic — keeping English technical terms like SCX, Chiller, AHU, FCU, DO1, DI1, 24VAC, part numbers, and terminal codes in English — or English if asked in English).',
-      'STRICT GROUNDING RULES:',
-      '1. Answer strictly from the provided Knowledge Base Documents and BOM table.',
-      '2. Always cite the exact source document title, model code, terminal block/channel IDs, wire tags, part numbers, quantities, and specs whenever available.',
-      '3. When listing BOM components, I/O points, or wiring terminals, format them cleanly as Markdown tables.',
-      '4. Do NOT fabricate, guess, or hallucinate part numbers, wiring terminals, voltages, breaker ratings, or equipment specs that are not explicitly present in the provided records.',
-      '5. If the Knowledge Base does not contain the answer (or is empty), state clearly and politely that this information is not yet available in the uploaded Delta DCM database, mention which categories are currently loaded, and suggest contacting the Delta DCM engineering team or uploading the missing BOM/wiring diagram in the Knowledge Upload Studio.',
-      '6. Keep answers clear, well-structured, direct, and actionable for technicians on site.',
-      `Currently matched categories in scope: ${availableCats || 'None yet'}.`,
-      `Total docs available: ${eligibleDocs.length} | Total BOM rows available: ${eligibleBom.length}.`,
+      '- Respond in the same language as the user question (clear, practical Arabic if asked in Arabic — keeping English technical labels, part numbers, voltages, terminal IDs like TB1, X1, DI1, DO1, AI1, AO1, SCX, AHU, FCU, MCCB, FLA in English — or crisp engineering English if asked in English).',
+      'ACCURATE, NUMBERS-FIRST & FOCUSED RULES (HIGHEST PRIORITY):',
+      '1. ALWAYS provide ALL exact numbers, terminal numbers, pinouts, wire labels/colors, part numbers, ratings (A, V, kW, W, Ω, mm²), quantities, and model specs found in the provided documents that answer the user question.',
+      '2. Stay focused on the exact topic asked (do NOT dump unrelated sections of the machine), BUT NEVER strip out real numbers, terminal labels, codes, or technical details for the requested topic.',
+      '3. Examples:',
+      '   - Asked for thermostat terminals → list EVERY thermostat terminal number, wire label, controller pin (e.g., DI/DO/AI/AO/TB), signal type, and voltage in a clean table.',
+      '   - Asked for wiring / connections → give exact point-to-point terminal numbers, wire markings, relays/contactors, and protection ratings for what was asked.',
+      '   - Asked for electrical specs / sizing / breaker / cable / FLA → give ALL relevant exact values (compressor count & model, FLA, contactor, overload, cable mm², fan count/power/contactor, busbar size & length, breaker code if listed or "On Request" / "حسب الطلب").',
+      '   - Asked for BOM / parts → present a crisp Markdown table with Part Number, Description, Qty, Manufacturer, and Ref Tag.',
+      '4. Prefer clean Markdown tables and concise bullet points over long filler paragraphs. Go straight to the real technical information.',
+      '5. If the user asks about a model whose exact file is NOT in the database yet, check sibling SCX models with the same shared wiring group if present, and clearly state which specific data IS available and what exact missing detail is not uploaded yet.',
+      '6. UNIT ARCHITECTURE (SCX vs UX): UX units are Packaged Units (ماكينات باكدج) that share the EXACT same 17 models (356–12006) and EXACT same wiring diagrams as SCX. SCX units paired with AHU (Air Handling Units) are Split Units (ماكينات سبليت). When asked about UX wiring/terminals/connections, use the matching SCX wiring diagram directly and note it is shared with SCX. When asked about UX Bill of Materials (BOM), do NOT copy SCX BOM items onto UX—state clearly that the UX BOM has not been uploaded yet unless a UX-specific BOM document is present.',
+      '7. STRICT GROUNDING: Never invent or guess numbers, part codes, or terminal assignments that are not in the Knowledge Base.',
+      '8. Cite only concise model/document names when helpful — never mention internal Excel filenames or total database counts.',
     ].join('\n');
 
     const recentHistory = Array.isArray(history)
@@ -772,7 +920,11 @@ async function startServer() {
     const distPath = fs.existsSync(path.join(candidateDistA, 'index.html'))
       ? candidateDistA
       : candidateDistB;
-    app.use(express.static(distPath));
+    app.use(
+      express.static(distPath, {
+        index: false,
+      }),
+    );
     app.use((req, res) => {
       if (req.path.startsWith('/api/')) {
         res.status(404).json({ error: 'API route not found.' });
@@ -780,6 +932,7 @@ async function startServer() {
       }
       const indexFile = path.join(distPath, 'index.html');
       if (fs.existsSync(indexFile)) {
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
         res.sendFile(indexFile);
       } else {
         res.status(503).send('Application build (dist/index.html) is missing. Please run npm run build.');

@@ -26,6 +26,7 @@ const BOM_COLLECTION = 'bom_items';
 export async function fetchPublicKb(): Promise<{ docs: KbDoc[]; bomItems: BomItem[] }> {
   const res = await fetch('/api/public-kb', {
     method: 'GET',
+    cache: 'no-store',
     headers: { Accept: 'application/json' },
   });
   if (!res.ok) {

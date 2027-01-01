@@ -1,6 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { motion, AnimatePresence } from 'framer-motion';
 import {
   ArrowLeft,
   ArrowRight,
@@ -18,6 +19,8 @@ import {
   TableProperties,
   Upload,
 } from 'lucide-react';
+import { SpotlightCard } from './SpotlightCard';
+import { VoiceMicButton } from './VoiceMicButton';
 import {
   EQUIPMENT_FAMILIES,
   SCX_SHARED_WIRING_GROUPS,
@@ -39,6 +42,35 @@ import {
   inferCanonicalVariation,
   toCanonicalFamily,
 } from '../lib/validation';
+import {
+  AXIAL_FANS,
+  GAMAK_MOTORS,
+  HEATERS,
+  getBuiltInAhuWiringDocs,
+  getElectricalSpecVirtualDoc,
+  getGeneralReferenceVirtualDoc,
+  getMainBreakerDisplay,
+  getModelElectricalSpecs,
+  getWorkbookBomCount,
+  getWorkbookBomItemsForModel,
+  getWorkbookTotalBomCountForFamily,
+  getWorkbookVirtualBomDoc,
+  isStandardMccbModel,
+} from '../lib/excelCatalog';
+
+const FAMILY_MEDIA: Record<
+  EquipmentFamilyId,
+  { img: string; surfaceClass: string; glow: string }
+> = {
+  SCX: { img: ASSETS.famScx, surfaceClass: 'dcm-blueprint-surface', glow: 'rgba(52, 211, 153, 0.24)' },
+  CHX: { img: ASSETS.famChx, surfaceClass: 'dcm-blueprint-surface', glow: 'rgba(59, 130, 246, 0.24)' },
+  CHW: { img: ASSETS.famChw, surfaceClass: 'dcm-blueprint-teal', glow: 'rgba(16, 185, 129, 0.22)' },
+  UW: { img: ASSETS.famUw, surfaceClass: 'dcm-blueprint-surface', glow: 'rgba(56, 189, 248, 0.22)' },
+  UX: { img: ASSETS.famUx, surfaceClass: 'dcm-blueprint-emerald', glow: 'rgba(52, 211, 153, 0.22)' },
+  'Fan Coil Units': { img: ASSETS.famFcu, surfaceClass: 'dcm-blueprint-surface', glow: 'rgba(96, 165, 250, 0.22)' },
+  'Air Handling Units': { img: ASSETS.famAhu, surfaceClass: 'dcm-blueprint-surface', glow: 'rgba(52, 211, 153, 0.22)' },
+  UCEH: { img: ASSETS.famUceh, surfaceClass: 'dcm-blueprint-surface', glow: 'rgba(59, 130, 246, 0.22)' },
+};
 
 interface EquipmentBrowserViewProps {
   lang: UiLang;
@@ -69,12 +101,16 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
   const [subTab, setSubTab] = useState<ModelSubTab>('bom');
   const [selectedVariation, setSelectedVariation] = useState<string>('__all__');
   const [searchTerm, setSearchTerm] = useState('');
+  const [heroQuery, setHeroQuery] = useState('');
   const [bomSearch, setBomSearch] = useState('');
+  const [generalRefTab, setGeneralRefTab] = useState<'motors' | 'fans' | 'heaters'>('motors');
 
   // Scoped AI chat state (inside a specific Family -> Model)
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [chatInput, setChatInput] = useState('');
   const [isStreaming, setIsStreaming] = useState(false);
+  const [voiceLang, setVoiceLang] = useState<UiLang>(lang);
+  const [voiceError, setVoiceError] = useState('');
   const abortRef = useRef<AbortController | null>(null);
 
   const familyMeta = useMemo(
@@ -96,7 +132,7 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
       });
     });
 
-    const cleanDocs = deduplicateDocs(docs);
+    const cleanDocs = deduplicateDocs([...docs, ...getBuiltInAhuWiringDocs()]);
     cleanDocs.forEach((d) => {
       if (d.category === 'General') return;
       const fam = toCanonicalFamily(d.category);
@@ -105,12 +141,25 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
       entry.docs.push(d);
       const m = d.modelCode.trim();
       if (!m) return;
-      // Do not spawn combined SCX range cards (like 656~1206 or 2406&3006); keep individual models instead
-      const isCombinedScx = fam === 'SCX' && /[~\-&,/]/.test(m);
+      // Do not spawn combined SCX/UX range cards (like 656~1206 or 2406&3006); keep individual models instead
+      const isCombinedScx = (fam === 'SCX' || fam === 'UX') && /[~\-&,/]/.test(m);
       if (!isCombinedScx) {
         entry.models.add(m);
       }
     });
+
+    // Share live SCX wiring diagrams with UX (identical wiring, zero Firestore duplication, strictly separate BOMs)
+    const scxEntry = map.get('SCX');
+    const uxEntry = map.get('UX');
+    if (scxEntry && uxEntry) {
+      const existingUxDocIds = new Set(uxEntry.docs.map((d) => d.id));
+      scxEntry.docs.forEach((d) => {
+        if (d.docType === 'wiring_diagram' && !existingUxDocIds.has(d.id)) {
+          uxEntry.docs.push(d);
+          existingUxDocIds.add(d.id);
+        }
+      });
+    }
 
     const docToFam = new Map<string, EquipmentFamilyId>();
     docs.forEach((d) => {
@@ -125,6 +174,14 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
       if (entry) entry.bomCount += 1;
     });
 
+    // Include distributed SCX Control BOM workbook items in Level 1 family totals
+    EQUIPMENT_FAMILIES.forEach((f) => {
+      const entry = map.get(f.id);
+      if (entry) {
+        entry.bomCount += getWorkbookTotalBomCountForFamily(f.id);
+      }
+    });
+
     return map;
   }, [docs, bomItems]);
 
@@ -134,9 +191,21 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
     return s;
   }, [statsByFamily]);
 
-  const uniqueDocsCount = useMemo(() => deduplicateDocs(docs).length, [docs]);
+  const uniqueDocsCount = useMemo(
+    () => deduplicateDocs([...docs, ...getBuiltInAhuWiringDocs()]).length,
+    [docs],
+  );
+  const totalModelsCount = useMemo(() => {
+    let total = 0;
+    statsByFamily.forEach((entry) => {
+      total += entry.models.size;
+    });
+    return total;
+  }, [statsByFamily]);
   const uniqueBomCount = useMemo(
-    () => bomItems.filter((b) => activeDocIdSet.has(b.docId) || b.category === 'General').length,
+    () =>
+      bomItems.filter((b) => activeDocIdSet.has(b.docId) || b.category === 'General').length +
+      getWorkbookTotalBomCountForFamily('SCX'),
     [bomItems, activeDocIdSet],
   );
 
@@ -164,7 +233,9 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
     if (docModel === tModel) return true;
 
     const allowShared =
-      fam === 'SCX' && doc.docType === 'wiring_diagram' && (purpose === 'wiring' || purpose === 'any');
+      (fam === 'SCX' || fam === 'UX') &&
+      doc.docType === 'wiring_diagram' &&
+      (purpose === 'wiring' || purpose === 'any');
     if (!allowShared) return false;
 
     const siblings = getScxSiblingGroup(targetModel);
@@ -175,8 +246,9 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
     return siblings.some((sib) => new RegExp(`\\b${sib}\\b`).test(haystack));
   };
 
-  /** True if a doc is a BOM/Layout/Manual directly assigned to an exact individual model */
+  /** True if a doc is a BOM/Layout/Manual directly assigned to an exact individual model within its own family */
   const isModelOwnedDoc = (fam: EquipmentFamilyId, targetModel: string, doc: KbDoc): boolean => {
+    if (doc.category === 'General' || toCanonicalFamily(doc.category) !== fam) return false;
     return docMatchesModel(fam, targetModel, doc, 'exact');
   };
 
@@ -200,16 +272,28 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
         (d) => d.docType === 'wiring_diagram' && docMatchesModel(selectedFamily, modelCode, d, 'wiring'),
       );
       const exactDocIds = new Set(exactDocs.map((d) => d.id));
-      const mBomCount = bomItems.filter((b) => exactDocIds.has(b.docId)).length;
+      const wbBomCount = getWorkbookBomCount(selectedFamily, modelCode);
+      const mBomCount = bomItems.filter((b) => exactDocIds.has(b.docId)).length + wbBomCount;
       const wiringCount = wiringMatches.length;
       const layoutCount = exactDocs.filter((d) => d.docType === 'layout').length;
-      const manualsCount = exactDocs.filter(
-        (d) => d.docType === 'manual' || d.docType === 'datasheet' || d.docType === 'note',
-      ).length;
-      const bomDocsCount = exactDocs.filter((d) => d.docType === 'bom').length;
-      const siblings = selectedFamily === 'SCX' ? getScxSiblingGroup(modelCode) : [];
-      const sharedWithLabel =
+      const manualsCount =
+        exactDocs.filter(
+          (d) => d.docType === 'manual' || d.docType === 'datasheet' || d.docType === 'note',
+        ).length + (getModelElectricalSpecs(selectedFamily, modelCode) ? 1 : 0);
+      const bomDocsCount =
+        exactDocs.filter((d) => d.docType === 'bom').length + (wbBomCount > 0 ? 1 : 0);
+      const siblings =
+        selectedFamily === 'SCX' || selectedFamily === 'UX'
+          ? getScxSiblingGroup(modelCode)
+          : [];
+      const sibSuffix =
         siblings.length > 1 ? siblings.filter((s) => s !== modelCode).join(', ') : '';
+      const sharedWithLabel =
+        selectedFamily === 'UX'
+          ? sibSuffix
+            ? `SCX (${modelCode}, ${sibSuffix})`
+            : `SCX ${modelCode}`
+          : sibSuffix;
 
       return {
         modelCode,
@@ -270,14 +354,46 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
     return entry.docs.filter((d) => docMatchesModel(selectedFamily, selectedModel, d, 'any'));
   }, [selectedFamily, selectedModel, statsByFamily]);
 
+  // Distributed workbook BOM & electrical sizing specs for the active model
+  const activeElectricalSpec = useMemo(() => {
+    if (!selectedFamily || !selectedModel) return null;
+    if (selectedModel === 'General' || selectedModel === 'عام (بدون موديل محدد)') return null;
+    return getModelElectricalSpecs(selectedFamily, selectedModel);
+  }, [selectedFamily, selectedModel]);
+
+  const workbookBomBundle = useMemo(() => {
+    if (!selectedFamily || !selectedModel) return { meta: null, items: [] as BomItem[] };
+    if (selectedModel === 'General' || selectedModel === 'عام (بدون موديل محدد)') {
+      return { meta: null, items: [] as BomItem[] };
+    }
+    return getWorkbookBomItemsForModel(selectedFamily, selectedModel);
+  }, [selectedFamily, selectedModel]);
+
+  const workbookVirtualBomDoc = useMemo(() => {
+    if (!selectedFamily || !selectedModel) return null;
+    if (selectedModel === 'General' || selectedModel === 'عام (بدون موديل محدد)') return null;
+    return getWorkbookVirtualBomDoc(selectedFamily, selectedModel);
+  }, [selectedFamily, selectedModel]);
+
+  const electricalVirtualDoc = useMemo(() => {
+    if (!selectedFamily || !selectedModel) return null;
+    if (selectedModel === 'General' || selectedModel === 'عام (بدون موديل محدد)') return null;
+    return getElectricalSpecVirtualDoc(selectedFamily, selectedModel);
+  }, [selectedFamily, selectedModel]);
+
   // Strict per-model BOM doc IDs (never share BOM across SCX sibling models!)
-  const modelBomDocIds = useMemo(() => new Set(modelExactDocs.map((d) => d.id)), [modelExactDocs]);
+  const modelBomDocIds = useMemo(() => {
+    const ids = new Set(modelExactDocs.map((d) => d.id));
+    if (workbookVirtualBomDoc) ids.add(workbookVirtualBomDoc.id);
+    return ids;
+  }, [modelExactDocs, workbookVirtualBomDoc]);
 
   const docById = useMemo(() => {
     const map = new Map<string, KbDoc>();
     modelDocs.forEach((d) => map.set(d.id, d));
+    if (workbookVirtualBomDoc) map.set(workbookVirtualBomDoc.id, workbookVirtualBomDoc);
     return map;
-  }, [modelDocs]);
+  }, [modelDocs, workbookVirtualBomDoc]);
 
   const toCanonicalVariationKey = (
     raw: string | undefined,
@@ -287,15 +403,17 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
 
   const modelBomItems = useMemo(() => {
     const q = bomSearch.trim().toLowerCase();
-    return bomItems
-      .filter((b) => modelBomDocIds.has(b.docId))
-      .filter((b) => {
-        if (!q) return true;
-        return `${b.partNumber} ${b.description} ${b.specification} ${b.manufacturer} ${b.referenceTag}`
-          .toLowerCase()
-          .includes(q);
-      });
-  }, [bomItems, modelBomDocIds, bomSearch]);
+    const combined = [
+      ...bomItems.filter((b) => modelBomDocIds.has(b.docId)),
+      ...workbookBomBundle.items,
+    ];
+    if (!q) return combined;
+    return combined.filter((b) =>
+      `${b.partNumber} ${b.description} ${b.specification} ${b.manufacturer} ${b.referenceTag}`
+        .toLowerCase()
+        .includes(q),
+    );
+  }, [bomItems, modelBomDocIds, workbookBomBundle.items, bomSearch]);
 
   const wiringDocs = useMemo(
     () => deduplicateDocs(modelDocs.filter((d) => d.docType === 'wiring_diagram')),
@@ -313,9 +431,9 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
     [modelExactDocs],
   );
 
-  // Ordered list of variation keys: always the 3 core variations + any custom/unassigned found in docs
+  // Ordered list of variation keys: always the 3 core variations (except AHU unless used) + any custom/unassigned found in docs
   const allVariationKeys = useMemo(() => {
-    const core = VARIATION_PRESETS.map((p) => p.value);
+    const core = selectedFamily === 'Air Handling Units' ? [] : VARIATION_PRESETS.map((p) => p.value);
     const extras = new Set<string>();
     let hasUnassigned = false;
     modelDocs.forEach((d) => {
@@ -331,7 +449,7 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
     const list = [...core, ...Array.from(extras).sort((a, b) => a.localeCompare(b))];
     if (hasUnassigned) list.push('');
     return list;
-  }, [modelDocs, modelBomDocIds]);
+  }, [modelDocs, modelBomDocIds, selectedFamily]);
 
   // Separate BOM items strictly per variation
   const bomGroups = useMemo(() => {
@@ -390,9 +508,15 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
   }, [allVariationKeys, wiringDocs, selectedVariation]);
 
   const visibleWiringGroups = useMemo(() => {
-    if (selectedVariation === '__all__') return wiringGroups;
+    if (selectedVariation === '__all__') {
+      if (selectedFamily === 'Air Handling Units') {
+        const populated = wiringGroups.filter((g) => g.items.length > 0);
+        if (populated.length > 0) return populated;
+      }
+      return wiringGroups;
+    }
     return wiringGroups.filter((g) => g.key === selectedVariation);
-  }, [wiringGroups, selectedVariation]);
+  }, [wiringGroups, selectedVariation, selectedFamily]);
 
   const openFamily = (fam: EquipmentFamilyId) => {
     setSelectedFamily(fam);
@@ -404,11 +528,36 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
 
   const openModel = (modelCode: string) => {
     setSelectedModel(modelCode);
-    setSubTab('bom');
+    setSubTab(isAdmin ? 'bom' : 'wiring');
     setSelectedVariation('__all__');
     setBomSearch('');
     setChatMessages([]);
   };
+
+  // Live instant model finder results for the flagship Hero bar
+  const heroMatches = useMemo(() => {
+    const q = heroQuery.trim().toLowerCase();
+    if (!q) return [];
+    const results: { family: EquipmentFamilyId; familyLabel: string; modelCode: string }[] = [];
+    EQUIPMENT_FAMILIES.forEach((f) => {
+      const entry = statsByFamily.get(f.id);
+      if (!entry) return;
+      entry.models.forEach((m) => {
+        if (
+          m.toLowerCase().includes(q) ||
+          f.shortCode.toLowerCase().includes(q) ||
+          f.labelEn.toLowerCase().includes(q)
+        ) {
+          results.push({
+            family: f.id,
+            familyLabel: lang === 'ar' ? f.labelAr : f.labelEn,
+            modelCode: m,
+          });
+        }
+      });
+    });
+    return results.slice(0, 8);
+  }, [heroQuery, statsByFamily, lang]);
 
   const handleExportBomGroup = (items: BomItem[], suffix: string) => {
     const csv = exportBomToCsv(items);
@@ -457,7 +606,12 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
           categoryFilter: selectedFamily,
           // docs & bomItems are already strictly scoped to this model (plus shared SCX wiring diagrams)
           modelFilter: '',
-          docs: modelDocs.map((d) => ({
+          docs: [
+            ...modelDocs,
+            ...(workbookVirtualBomDoc ? [workbookVirtualBomDoc] : []),
+            ...(electricalVirtualDoc ? [electricalVirtualDoc] : []),
+            getGeneralReferenceVirtualDoc(),
+          ].map((d) => ({
             id: d.id,
             title: d.title,
             category: d.category,
@@ -465,7 +619,7 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
             modelCode: d.modelCode,
             variation: d.variation || '',
             summary: d.summary,
-            sourceFileName: d.sourceFileName,
+            sourceFileName: d.createdBy === 'workbook' ? 'Technical Specification' : d.sourceFileName,
             tags: d.tags,
             extractedText: d.extractedText,
           })),
@@ -575,180 +729,398 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
 
   // --- LEVEL 1: Equipment Families Directory ---
   if (!selectedFamily) {
-    return (
-      <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8 space-y-8">
-        {/* Clean Architectural Banner */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch bg-white border border-slate-200 rounded-xl overflow-hidden">
-          <div className="lg:col-span-7 p-6 sm:p-8 flex flex-col justify-center gap-3">
-            <p className="text-xs font-semibold text-[#1e6b34]">{t.appFullTitle}</p>
-            <h1 className="text-2xl sm:text-3xl font-bold text-[#1b2b6e] tracking-tight leading-tight [text-wrap:balance]">
-              {t.equipmentTitle}
-            </h1>
-            <p className="text-sm text-slate-600 leading-relaxed max-w-2xl">
-              {t.equipmentSub}
-            </p>
-            <div className="pt-2 flex flex-wrap items-center gap-3 text-xs text-slate-500 tabular-nums">
-              <span>
-                <strong className="text-slate-900 font-semibold">{EQUIPMENT_FAMILIES.length}</strong>{' '}
-                {lang === 'ar' ? 'أنواع ماكينات' : 'Equipment Families'}
-              </span>
-              <span aria-hidden="true">·</span>
-              <span>
-                <strong className="text-slate-900 font-semibold">{uniqueDocsCount}</strong>{' '}
-                {t.docsLoaded}
-              </span>
-              <span aria-hidden="true">·</span>
-              <span>
-                <strong className="text-slate-900 font-semibold">{uniqueBomCount}</strong>{' '}
-                {t.partsLoaded}
-              </span>
-            </div>
-          </div>
+    const flagshipFamilies = EQUIPMENT_FAMILIES.filter((f) => f.id === 'SCX' || f.id === 'CHX');
+    const secondaryFamilies = EQUIPMENT_FAMILIES.filter((f) => f.id !== 'SCX' && f.id !== 'CHX');
 
-          <div className="lg:col-span-5 relative min-h-[190px] bg-slate-900 overflow-hidden">
-            <img
-              src={ASSETS.heroHvac}
-              alt="Delta DCM HVAC systems plant"
-              referrerPolicy="no-referrer"
-              className="w-full h-full object-cover lg:absolute lg:inset-0"
-            />
-            <div className="absolute inset-0 bg-gradient-to-t from-slate-950/70 via-slate-950/15 to-transparent" />
-            <div className="absolute bottom-4 inset-x-4 text-white text-xs text-slate-200">
-              {lang === 'ar'
-                ? 'اختر الماكينة ← الموديل ← BOM / Wiring Diagram / AI'
-                : 'Family → Model → BOM / Wiring Diagram / AI'}
-            </div>
+    return (
+      <div className="space-y-12 pb-16">
+        {/* Full-Bleed Dramatic Architectural Hero Showcase */}
+        <section className="relative bg-[#040919] overflow-hidden border-b border-white/10 shadow-[0_32px_90px_-30px_rgba(0,0,0,0.85)]">
+          <img
+            src={ASSETS.heroHvac}
+            alt="Delta DCM HVAC systems plant"
+            referrerPolicy="no-referrer"
+            className="dcm-kenburns w-full h-full object-cover absolute inset-0 opacity-55"
+          />
+          <div className="absolute inset-0 bg-gradient-to-br from-[#04091a]/92 via-[#091840]/72 to-[#052d1f]/58" />
+          <div className="absolute inset-0 bg-gradient-to-t from-[#050a18] via-transparent to-[#050a18]/35" />
+          <div
+            className="absolute inset-0 opacity-20 pointer-events-none"
+            style={{
+              backgroundImage:
+                'linear-gradient(to right, rgba(255,255,255,0.07) 1px, transparent 1px), linear-gradient(to bottom, rgba(255,255,255,0.07) 1px, transparent 1px)',
+              backgroundSize: '44px 44px',
+            }}
+          />
+
+          <div className="relative z-10 max-w-6xl mx-auto px-4 sm:px-6 pt-14 sm:pt-20 pb-12 sm:pb-14 space-y-10">
+            <motion.div
+              initial={{ opacity: 0, y: 20 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.55, ease: [0.16, 1, 0.3, 1] }}
+              className="max-w-3xl space-y-4"
+            >
+              <p className="text-xs sm:text-sm font-bold text-emerald-300 tracking-wide uppercase">
+                {t.appFullTitle}
+              </p>
+              <h1 className="text-3xl sm:text-5xl lg:text-[54px] font-extrabold tracking-tight leading-[1.1] [text-wrap:balance] bg-gradient-to-r from-white via-slate-100 to-emerald-200 bg-clip-text text-transparent">
+                {t.equipmentTitle}
+              </h1>
+              <p className="text-sm sm:text-base text-slate-200/90 leading-relaxed max-w-2xl">
+                {t.equipmentSub}
+              </p>
+            </motion.div>
+
+            {/* Instant Interactive Quick-Finder Search Bar */}
+            <motion.div
+              initial={{ opacity: 0, y: 18 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.5, delay: 0.1, ease: [0.16, 1, 0.3, 1] }}
+              className="relative max-w-xl"
+            >
+              <div className="flex items-center bg-[#08122b]/85 backdrop-blur-xl rounded-2xl p-1.5 shadow-[0_24px_56px_-18px_rgba(0,0,0,0.85)] border border-white/20 focus-within:border-emerald-400/80 focus-within:ring-2 focus-within:ring-emerald-400/25 transition-all">
+                <Search className="w-4 h-4 text-emerald-300 ms-3.5 me-2 shrink-0" />
+                <input
+                  type="text"
+                  value={heroQuery}
+                  onChange={(e) => setHeroQuery(e.target.value)}
+                  placeholder={
+                    lang === 'ar'
+                      ? 'ابحث سريعاً برقم الموديل (مثال: 3006، 4006، Plug Fan، SCX)...'
+                      : 'Quick jump to any model (e.g. 3006, 4006, Plug Fan, SCX)...'
+                  }
+                  className="flex-1 bg-transparent py-2.5 px-1 text-sm text-white placeholder:text-slate-400 focus:outline-none"
+                />
+                {heroQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setHeroQuery('')}
+                    className="px-2.5 py-1.5 text-xs font-medium text-slate-300 hover:text-white whitespace-nowrap transition-colors"
+                  >
+                    {lang === 'ar' ? 'مسح' : 'Clear'}
+                  </button>
+                )}
+                <VoiceMicButton
+                  lang={lang}
+                  voiceLang="en"
+                  onTranscript={(text) => {
+                    setVoiceError('');
+                    setHeroQuery(text.replace(/[^\w\s-]/g, '').trim() || text.trim());
+                  }}
+                  onError={(msg) => setVoiceError(msg)}
+                  className="me-1"
+                />
+              </div>
+              {voiceError && (
+                <p className="mt-2 text-xs text-rose-200 bg-rose-950/70 border border-rose-400/35 rounded-xl px-3.5 py-1.5">
+                  {voiceError}
+                </p>
+              )}
+
+              <AnimatePresence>
+                {heroMatches.length > 0 && (
+                  <motion.div
+                    initial={{ opacity: 0, y: 8, scale: 0.985 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: 6, scale: 0.985 }}
+                    transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+                    className="absolute z-30 mt-2 w-full bg-[#091430]/95 backdrop-blur-xl border border-white/20 rounded-2xl shadow-[0_24px_60px_-15px_rgba(0,0,0,0.9)] overflow-hidden max-h-72 overflow-y-auto"
+                  >
+                    {heroMatches.map((item) => (
+                      <button
+                        key={`${item.family}_${item.modelCode}`}
+                        type="button"
+                        onClick={() => {
+                          setSelectedFamily(item.family);
+                          setSelectedModel(item.modelCode);
+                          setSubTab(isAdmin ? 'bom' : 'wiring');
+                          setHeroQuery('');
+                        }}
+                        className="w-full px-4 py-3 flex items-center justify-between gap-3 text-start hover:bg-emerald-500/15 border-b border-white/10 last:border-0 transition-colors"
+                      >
+                        <div className="flex items-center gap-2.5">
+                          <span className="text-xs font-semibold text-emerald-300">
+                            {item.familyLabel}
+                          </span>
+                          <span aria-hidden="true" className="text-slate-500">·</span>
+                          <span className="font-mono text-sm font-bold text-white" dir="ltr">
+                            {item.modelCode}
+                          </span>
+                        </div>
+                        <Chevron className="w-4 h-4 text-slate-400" />
+                      </button>
+                    ))}
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </motion.div>
+
+            {/* Glassmorphic KPI Strip (3 balanced cols for visitors, 4 cols with BOM for Admin) */}
+            <motion.div
+              initial={{ opacity: 0, y: 18 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.55, delay: 0.18, ease: [0.16, 1, 0.3, 1] }}
+              className={`grid grid-cols-2 ${
+                isAdmin ? 'sm:grid-cols-4' : 'sm:grid-cols-3'
+              } dcm-glass-panel rounded-2xl divide-y sm:divide-y-0 sm:divide-x rtl:sm:divide-x-reverse divide-white/10 overflow-hidden`}
+            >
+              <div className="px-6 py-4 flex flex-col">
+                <span className="text-2xl sm:text-3xl font-extrabold font-mono tabular-nums text-white">
+                  {EQUIPMENT_FAMILIES.length}
+                </span>
+                <span className="text-xs text-slate-300/85 mt-0.5">
+                  {lang === 'ar' ? 'سلاسل ماكينات' : 'Equipment Families'}
+                </span>
+              </div>
+              <div className="px-6 py-4 flex flex-col">
+                <span className="text-2xl sm:text-3xl font-extrabold font-mono tabular-nums text-emerald-300">
+                  {totalModelsCount}
+                </span>
+                <span className="text-xs text-slate-300/85 mt-0.5">{t.modelsCount}</span>
+              </div>
+              <div className="px-6 py-4 flex flex-col">
+                <span className="text-2xl sm:text-3xl font-extrabold font-mono tabular-nums text-sky-300">
+                  {uniqueDocsCount}
+                </span>
+                <span className="text-xs text-slate-300/85 mt-0.5">{t.docsLoaded}</span>
+              </div>
+              {isAdmin && (
+                <div className="px-6 py-4 flex flex-col">
+                  <span className="text-2xl sm:text-3xl font-extrabold font-mono tabular-nums text-emerald-300">
+                    {uniqueBomCount}
+                  </span>
+                  <span className="text-xs text-slate-300/85 mt-0.5">{t.partsLoaded}</span>
+                </div>
+              )}
+            </motion.div>
           </div>
+        </section>
+
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 space-y-10">
+          {/* Flagship 2-Column Spotlight Showcase (SCX & CHX) */}
+          {loadingDb ? (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              {[1, 2].map((i) => (
+                <div key={i} className="h-72 dcm-glass-tile rounded-3xl animate-pulse" />
+              ))}
+            </div>
+          ) : (
+            <>
+              <section className="space-y-5">
+                <div className="flex items-end justify-between gap-3">
+                  <div>
+                    <h2 className="text-xl sm:text-2xl font-extrabold text-white tracking-tight">
+                      {lang === 'ar' ? 'السلاسل الرئيسية' : 'Flagship Series'}
+                    </h2>
+                    <p className="text-xs sm:text-sm text-slate-300/80 mt-1">
+                      {lang === 'ar'
+                        ? 'اضغط للدخول إلى كل موديل منفصل ومخططات التوصيل والدعم الذكي.'
+                        : 'Select a series to open individual models, wiring diagrams, and AI support.'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                  {flagshipFamilies.map((fam, idx) => {
+                    const st = statsByFamily.get(fam.id);
+                    const modelCount = st?.models.size ?? 0;
+                    const docCount = st?.docs.length ?? 0;
+                    const bomCount = st?.bomCount ?? 0;
+                    const media = FAMILY_MEDIA[fam.id];
+
+                    return (
+                      <SpotlightCard
+                        key={fam.id}
+                        delay={idx * 0.08}
+                        glowColor={media.glow}
+                        onClick={() => openFamily(fam.id)}
+                        className="dcm-spotlight-card group h-72 sm:h-80 rounded-3xl bg-[#07102a] border border-white/15 flex flex-col justify-end w-full"
+                      >
+                        <img
+                          src={media.img}
+                          alt={fam.labelEn}
+                          referrerPolicy="no-referrer"
+                          className="absolute inset-0 w-full h-full object-cover transition-transform duration-700 ease-out group-hover:scale-108"
+                        />
+                        <div className="absolute inset-0 bg-gradient-to-t from-[#040918]/95 via-[#071434]/50 to-transparent group-hover:via-[#071434]/38 transition-colors duration-300" />
+                        <div className="absolute inset-x-0 top-0 h-[1px] bg-gradient-to-r from-transparent via-emerald-400/50 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-300" />
+
+                        <div className="relative z-10 p-6 sm:p-8 flex items-end justify-between gap-4 w-full">
+                          <div className="space-y-1.5">
+                            <span className="font-mono text-3xl sm:text-4xl font-extrabold text-white tracking-tight block" dir="ltr">
+                              {fam.shortCode}
+                            </span>
+                            <p className="text-sm text-slate-200 font-medium">
+                              {lang === 'ar' ? fam.subtitleAr : fam.subtitleEn}
+                            </p>
+                            <div className="pt-2 flex flex-wrap items-center gap-2 text-xs text-emerald-200 tabular-nums font-medium">
+                              {modelCount > 0 && (
+                                <>
+                                  <span>
+                                    <strong className="text-white">{modelCount}</strong> {t.modelsCount}
+                                  </span>
+                                  <span aria-hidden="true" className="opacity-50">·</span>
+                                </>
+                              )}
+                              <span>
+                                <strong className="text-white">{docCount}</strong> {t.docsLoaded}
+                              </span>
+                              {isAdmin && bomCount > 0 && (
+                                <>
+                                  <span aria-hidden="true" className="opacity-50">·</span>
+                                  <span>
+                                    <strong className="text-emerald-300">{bomCount}</strong> BOM
+                                  </span>
+                                </>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="w-11 h-11 rounded-2xl bg-white/10 backdrop-blur-md border border-white/25 flex items-center justify-center text-white group-hover:bg-gradient-to-br group-hover:from-emerald-500 group-hover:to-blue-600 group-hover:border-emerald-300/60 transition-all shrink-0 shadow-lg">
+                            <Chevron className="w-5 h-5" />
+                          </div>
+                        </div>
+                      </SpotlightCard>
+                    );
+                  })}
+                </div>
+              </section>
+
+              {/* Secondary 6 Equipment Families — Dramatic 3x2 Dark-Glass Photo Grid */}
+              <section className="space-y-5">
+                <h2 className="text-xl sm:text-2xl font-extrabold text-white tracking-tight">
+                  {lang === 'ar' ? 'باقي سلاسل الماكينات' : 'Equipment Systems Directory'}
+                </h2>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+                  {secondaryFamilies.map((fam, idx) => {
+                    const st = statsByFamily.get(fam.id);
+                    const modelCount = st?.models.size ?? 0;
+                    const docCount = st?.docs.length ?? 0;
+                    const bomCount = st?.bomCount ?? 0;
+                    const media = FAMILY_MEDIA[fam.id];
+
+                    return (
+                      <SpotlightCard
+                        key={fam.id}
+                        delay={idx * 0.055}
+                        glowColor={media.glow}
+                        onClick={() => openFamily(fam.id)}
+                        className="dcm-glass-tile dcm-card group rounded-2xl flex flex-col h-full w-full hover:border-emerald-400/50"
+                      >
+                        <div className={`relative h-44 w-full overflow-hidden ${media.surfaceClass}`}>
+                          <img
+                            src={media.img}
+                            alt={fam.labelEn}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover transition-transform duration-700 ease-out group-hover:scale-110"
+                          />
+                          <div className="absolute inset-0 bg-gradient-to-t from-[#08122b] via-[#08122b]/25 to-transparent" />
+                          <span
+                            className="absolute bottom-3 start-4 font-mono text-lg font-extrabold text-white tracking-wider drop-shadow-[0_2px_10px_rgba(0,0,0,0.8)]"
+                            dir="ltr"
+                          >
+                            {fam.shortCode}
+                          </span>
+                        </div>
+
+                        <div className="p-5 flex-1 flex flex-col justify-between gap-4 w-full relative z-10">
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="min-w-0">
+                              <h3 className="text-base font-bold text-white leading-snug group-hover:text-emerald-200 transition-colors">
+                                {lang === 'ar' ? fam.labelAr : fam.labelEn}
+                              </h3>
+                              <p className="text-xs text-slate-300/80 mt-1">
+                                {lang === 'ar' ? fam.subtitleAr : fam.subtitleEn}
+                              </p>
+                            </div>
+                            <Chevron className="w-4 h-4 text-slate-400 group-hover:text-emerald-300 shrink-0 mt-1 transition-colors" />
+                          </div>
+
+                          <div className="pt-3 border-t border-white/10 flex flex-wrap items-center gap-2 text-xs text-slate-300/80 tabular-nums w-full">
+                            {modelCount > 0 && (
+                              <>
+                                <span>
+                                  <strong className="text-white font-semibold">{modelCount}</strong>{' '}
+                                  {t.modelsCount}
+                                </span>
+                                <span aria-hidden="true" className="text-slate-500">·</span>
+                              </>
+                            )}
+                            <span>
+                              <strong className="text-white font-semibold">{docCount}</strong>{' '}
+                              {t.docsLoaded}
+                            </span>
+                            {isAdmin && bomCount > 0 && (
+                              <>
+                                <span aria-hidden="true" className="text-slate-500">·</span>
+                                <span>
+                                  <strong className="text-emerald-300 font-semibold">{bomCount}</strong> BOM
+                                </span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      </SpotlightCard>
+                    );
+                  })}
+                </div>
+              </section>
+            </>
+          )}
         </div>
 
-        {/* 8 Exact Equipment Families Grid */}
-        {loadingDb ? (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            {[1, 2, 3, 4, 5, 6, 7, 8].map((i) => (
-              <div key={i} className="h-36 bg-white border border-slate-200 rounded-xl animate-pulse" />
-            ))}
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            {EQUIPMENT_FAMILIES.map((fam) => {
-              const st = statsByFamily.get(fam.id);
-              const modelCount = st?.models.size ?? 0;
-              const docCount = st?.docs.length ?? 0;
-              const bomCount = st?.bomCount ?? 0;
-              return (
-                <button
-                  key={fam.id}
-                  type="button"
-                  onClick={() => openFamily(fam.id)}
-                  className="group text-start bg-white border border-slate-200 hover:border-sky-500 rounded-xl p-5 flex flex-col justify-between gap-5 transition-colors"
-                >
-                  <div className="flex items-start justify-between gap-2 w-full">
-                    <div className="min-w-0">
-                      <span className="font-mono text-xs text-sky-700 font-semibold block mb-1" dir="ltr">
-                        {fam.shortCode}
-                      </span>
-                      <h2 className="text-base font-bold text-slate-900 leading-snug">
-                        {lang === 'ar' ? fam.labelAr : fam.labelEn}
-                      </h2>
-                      <p className="text-xs text-slate-500 mt-1">
-                        {lang === 'ar' ? fam.subtitleAr : fam.subtitleEn}
-                      </p>
-                      {fam.id === 'SCX' && modelCount > 0 && (
-                        <p className="text-[11px] text-[#1e6b34] font-medium mt-1.5">
-                          {lang === 'ar'
-                            ? `اضغط لفتح الـ ${modelCount} موديل المنفصلين (656 ← 12006)`
-                            : `Click to open all ${modelCount} individual models (656–12006)`}
-                        </p>
-                      )}
-                    </div>
-                    <Chevron className="w-4 h-4 text-slate-400 group-hover:text-sky-700 shrink-0 mt-1 transition-colors" />
-                  </div>
-
-                  <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center gap-2 text-xs text-slate-500 tabular-nums w-full">
-                    {modelCount > 0 && (
-                      <>
-                        <span>
-                          <strong className="text-slate-800">{modelCount}</strong> {t.modelsCount}
-                        </span>
-                        <span aria-hidden="true">·</span>
-                      </>
-                    )}
-                    <span>
-                      <strong className="text-slate-800">{docCount}</strong> {t.docsLoaded}
-                    </span>
-                    {bomCount > 0 && (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <span>
-                          <strong className="text-slate-800">{bomCount}</strong> BOM
-                        </span>
-                      </>
-                    )}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        )}
-
-        {/* General Equipment Reference Data (Excel Sheets & Cross-Model Docs) */}
-        {!loadingDb && (generalDocs.length > 0 || isAdmin) && (
-          <section className="space-y-4 pt-2">
-            <div className="flex flex-wrap items-center justify-between gap-3 pb-2 border-b border-slate-200">
+        {/* Admin-Only General Reference Section (Hidden from Public Visitors) */}
+        {!loadingDb && isAdmin && (
+          <section className="max-w-6xl mx-auto px-4 sm:px-6 space-y-4 pt-2">
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-white/10">
               <div>
-                <h2 className="text-base font-bold text-[#1b2b6e]">
-                  {lang === 'ar' ? 'بيانات عامة للمكن (General Data / Excel)' : 'General Equipment Data (Excel & Reference)'}
-                </h2>
-                <p className="text-xs text-slate-500 mt-0.5">
+                <h2 className="text-base font-bold text-white">
                   {lang === 'ar'
-                    ? 'جداول Excel ومستندات مرجعية عامة تشمل كل الموديلات وتُستخدم مباشرة في إجابات الدعم الذكي.'
-                    : 'General Excel workbooks and cross-model reference docs used directly in AI support answers.'}
+                    ? 'بيانات عامة للمكن — خاصة بالإدارة فقط (General Data / Excel)'
+                    : 'General Equipment Data — Admin Only (Excel & Reference)'}
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  {lang === 'ar'
+                    ? 'هذا القسم ظاهر لك كأدمن فقط؛ الزوار لا يرون هذه الجداول لكن الذكاء الاصطناعي يجيبهم منها تلقائياً.'
+                    : 'Visible only to admin. Visitors do not see these sheets directly, while AI still uses them to answer questions.'}
                 </p>
               </div>
 
-              {isAdmin && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    onUploadInto({ family: 'General', docType: 'datasheet', modelCode: '', variation: '' })
-                  }
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1e6b34] text-white text-xs font-medium hover:bg-[#175529] whitespace-nowrap shrink-0"
-                >
-                  <Upload className="w-3.5 h-3.5" />
-                  {lang === 'ar' ? 'رفع Excel / بيانات عامة' : 'Upload General Excel'}
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() =>
+                  onUploadInto({ family: 'General', docType: 'datasheet', modelCode: '', variation: '' })
+                }
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-500 transition-colors whitespace-nowrap shrink-0"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                {lang === 'ar' ? 'رفع Excel / بيانات عامة' : 'Upload General Excel'}
+              </button>
             </div>
 
-            {generalDocs.length === 0 ? (
-              <div className="bg-white border border-slate-200 rounded-xl px-5 py-6 text-center text-xs text-slate-500">
-                {lang === 'ar'
-                  ? 'لا توجد ملفات عامة مرفوعة بعد. استخدم زر "رفع Excel / بيانات عامة" لإضافة شيتات الإكسيل أو الكتالوجات العامة.'
-                  : 'No general data files uploaded yet. Use "Upload General Excel" to add reference workbooks.'}
-              </div>
-            ) : (
+            {generalDocs.length > 0 && (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                 {generalDocs.map((doc) => (
                   <article
                     key={doc.id}
-                    className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between gap-3 hover:border-slate-300 transition-colors"
+                    className="dcm-glass-tile rounded-xl p-5 flex flex-col justify-between gap-3 hover:border-emerald-400/50 transition-colors"
                   >
                     <div>
-                      <p className="text-xs text-[#1e6b34] font-medium mb-1">
+                      <p className="text-xs text-emerald-300 font-semibold mb-1">
                         {formatDocType(doc.docType, lang)}
                         {doc.sourceFileName ? ` · ${doc.sourceFileName}` : ''}
                       </p>
-                      <h3 className="text-sm font-semibold text-slate-900 mb-1 dir-auto">
+                      <h3 className="text-sm font-semibold text-white mb-1 dir-auto">
                         {doc.title}
                       </h3>
-                      <p className="text-xs text-slate-600 line-clamp-2 dir-auto">
+                      <p className="text-xs text-slate-300/80 line-clamp-2 dir-auto">
                         {doc.summary || doc.extractedText.slice(0, 140)}
                       </p>
                     </div>
                     <button
                       type="button"
                       onClick={() => onSelectDoc(doc)}
-                      className="text-xs font-medium text-[#1b2b6e] hover:underline text-start"
+                      className="text-xs font-semibold text-sky-300 hover:text-emerald-300 text-start transition-colors"
                     >
                       {t.viewDetails}
                     </button>
@@ -756,6 +1128,127 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
                 ))}
               </div>
             )}
+
+            {/* Shared Engineering Reference Tables (Admin Only) */}
+            <div className="dcm-glass-tile rounded-2xl overflow-hidden">
+              <div className="px-4 py-3 border-b border-white/10 bg-white/[0.04] flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setGeneralRefTab('motors')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                      generalRefTab === 'motors'
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-white/[0.06] border border-white/10 text-slate-200 hover:bg-white/10'
+                    }`}
+                  >
+                    {lang === 'ar' ? `محركات Gamak (${GAMAK_MOTORS.length})` : `Gamak Motors (${GAMAK_MOTORS.length})`}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setGeneralRefTab('fans')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                      generalRefTab === 'fans'
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-white/[0.06] border border-white/10 text-slate-200 hover:bg-white/10'
+                    }`}
+                  >
+                    {lang === 'ar' ? `مراوح Axial (${AXIAL_FANS.length})` : `Axial Fans (${AXIAL_FANS.length})`}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setGeneralRefTab('heaters')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                      generalRefTab === 'heaters'
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-white/[0.06] border border-white/10 text-slate-200 hover:bg-white/10'
+                    }`}
+                  >
+                    {lang === 'ar' ? `سخانات Heaters (${HEATERS.length})` : `Heaters (${HEATERS.length})`}
+                  </button>
+                </div>
+                <span className="text-[11px] text-slate-400 font-medium">
+                  {lang === 'ar' ? 'مرجع حسابات الكهرباء — مرئي للإدارة فقط' : 'Admin-only reference'}
+                </span>
+              </div>
+
+              <div className="overflow-x-auto">
+                {generalRefTab === 'motors' && (
+                  <table className="w-full text-xs">
+                    <thead>
+                      <tr className="bg-[#0b1940] text-slate-100 border-b border-white/10">
+                        <th className="py-2.5 px-4 text-start font-semibold whitespace-nowrap">kW</th>
+                        <th className="py-2.5 px-4 text-start font-semibold whitespace-nowrap">HP</th>
+                        <th className="py-2.5 px-4 text-start font-semibold whitespace-nowrap">Connection</th>
+                        <th className="py-2.5 px-4 text-end font-semibold whitespace-nowrap">FLA (A)</th>
+                        <th className="py-2.5 px-4 text-end font-semibold whitespace-nowrap">×1.25 (A)</th>
+                        <th className="py-2.5 px-4 text-end font-semibold whitespace-nowrap">Contactor (A)</th>
+                        <th className="py-2.5 px-4 text-start font-semibold whitespace-nowrap">O.L (A)</th>
+                        <th className="py-2.5 px-4 text-end font-semibold whitespace-nowrap">Cable (mm²)</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {GAMAK_MOTORS.map((m) => (
+                        <tr key={`${m.kw}_${m.connection}`} className="border-b border-white/[0.07] last:border-0 odd:bg-transparent even:bg-white/[0.02] hover:bg-emerald-500/10 transition-colors">
+                          <td className="py-2 px-4 font-mono font-semibold text-white">{m.kw}</td>
+                          <td className="py-2 px-4 font-mono text-slate-300">{m.hp}</td>
+                          <td className="py-2 px-4 font-mono text-slate-300">{m.connection}</td>
+                          <td className="py-2 px-4 text-end font-mono tabular-nums text-emerald-300">{m.fla}</td>
+                          <td className="py-2 px-4 text-end font-mono tabular-nums text-slate-400">{m.fla125}</td>
+                          <td className="py-2 px-4 text-end font-mono tabular-nums text-white">{m.contactorA}</td>
+                          <td className="py-2 px-4 font-mono text-slate-300">{m.overloadA}</td>
+                          <td className="py-2 px-4 text-end font-mono tabular-nums text-sky-300">{m.cableMm2}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+
+                {generalRefTab === 'fans' && (
+                  <table className="w-full text-xs">
+                    <thead>
+                      <tr className="bg-[#0b1940] text-slate-100 border-b border-white/10">
+                        <th className="py-2.5 px-4 text-start font-semibold">Diameter (mm)</th>
+                        <th className="py-2.5 px-4 text-end font-semibold">FLA (A)</th>
+                        <th className="py-2.5 px-4 text-end font-semibold">Contactor (A)</th>
+                        <th className="py-2.5 px-4 text-start font-semibold">Overload (A)</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {AXIAL_FANS.map((f) => (
+                        <tr key={f.diameterMm} className="border-b border-white/[0.07] last:border-0 odd:bg-transparent even:bg-white/[0.02] hover:bg-emerald-500/10 transition-colors">
+                          <td className="py-2 px-4 font-mono font-semibold text-white">{f.diameterMm} mm</td>
+                          <td className="py-2 px-4 text-end font-mono tabular-nums text-emerald-300">{f.fla}</td>
+                          <td className="py-2 px-4 text-end font-mono tabular-nums text-white">{f.contactorA}</td>
+                          <td className="py-2 px-4 font-mono text-slate-300">{f.overloadA}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+
+                {generalRefTab === 'heaters' && (
+                  <table className="w-full text-xs">
+                    <thead>
+                      <tr className="bg-[#0b1940] text-slate-100 border-b border-white/10">
+                        <th className="py-2.5 px-4 text-start font-semibold">Power (W)</th>
+                        <th className="py-2.5 px-4 text-end font-semibold">Voltage (V)</th>
+                        <th className="py-2.5 px-4 text-end font-semibold">Resistance (Ω)</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {HEATERS.map((h) => (
+                        <tr key={h.powerW} className="border-b border-white/[0.07] last:border-0 odd:bg-transparent even:bg-white/[0.02] hover:bg-emerald-500/10 transition-colors">
+                          <td className="py-2 px-4 font-mono font-semibold text-white">{h.powerW} W</td>
+                          <td className="py-2 px-4 text-end font-mono tabular-nums text-slate-300">{h.voltageV} V</td>
+                          <td className="py-2 px-4 text-end font-mono tabular-nums text-emerald-300">{h.resistanceOhm} Ω</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            </div>
           </section>
         )}
       </div>
@@ -767,66 +1260,83 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
     return (
       <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8 space-y-6">
         {/* Breadcrumb */}
-        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
           <button
             type="button"
             onClick={() => setSelectedFamily(null)}
-            className="inline-flex items-center gap-1 text-slate-600 hover:text-slate-900 font-medium"
+            className="inline-flex items-center gap-1 text-slate-300 hover:text-emerald-300 font-medium transition-colors"
           >
             <BackArrow className="w-3.5 h-3.5" />
             {t.backToFamilies}
           </button>
-          <span aria-hidden="true">/</span>
-          <span className="text-slate-900 font-semibold">
+          <span aria-hidden="true" className="text-slate-600">/</span>
+          <span className="text-white font-semibold">
             {lang === 'ar' ? familyMeta?.labelAr : familyMeta?.labelEn}
           </span>
         </div>
 
-        {/* Header + Search + Upload */}
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-          <div>
-            <h1 className="text-2xl font-bold text-slate-900 tracking-tight mb-1">
-              {t.modelsTitle} {lang === 'ar' ? familyMeta?.labelAr : familyMeta?.labelEn}
-            </h1>
-            <p className="text-sm text-slate-600">
-              {lang === 'ar' ? familyMeta?.subtitleAr : familyMeta?.subtitleEn}
-            </p>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <div className="relative flex-1 sm:w-60">
-              <Search className="w-4 h-4 text-slate-400 absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
-              <input
-                type="text"
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                placeholder={lang === 'ar' ? 'ابحث برقم الموديل...' : 'Search model...'}
-                className="w-full ps-9 pe-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-sky-600"
-              />
+        {/* Header Banner + Search + Upload */}
+        <motion.div
+          initial={{ opacity: 0, y: 16 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
+          className="relative rounded-3xl overflow-hidden border border-white/15 shadow-[0_28px_64px_-26px_rgba(0,0,0,0.85)]"
+        >
+          <div className={`relative ${FAMILY_MEDIA[selectedFamily].surfaceClass} p-6 sm:p-9 flex flex-col sm:flex-row sm:items-center justify-between gap-5 overflow-hidden`}>
+            <img
+              src={FAMILY_MEDIA[selectedFamily].img}
+              alt={familyMeta?.labelEn || selectedFamily}
+              referrerPolicy="no-referrer"
+              className="dcm-kenburns absolute inset-0 w-full h-full object-cover opacity-40"
+            />
+            <div className="absolute inset-0 bg-gradient-to-r from-[#040a1a]/92 via-[#091840]/76 to-[#052d1f]/55" />
+            <div className="relative z-10">
+              <p className="text-xs font-mono font-bold text-emerald-300 mb-1.5 tracking-wider" dir="ltr">
+                {familyMeta?.shortCode}
+              </p>
+              <h1 className="text-2xl sm:text-4xl font-extrabold text-white tracking-tight">
+                {t.modelsTitle} {lang === 'ar' ? familyMeta?.labelAr : familyMeta?.labelEn}
+              </h1>
+              <p className="text-sm text-slate-200/90 mt-1.5">
+                {lang === 'ar' ? familyMeta?.subtitleAr : familyMeta?.subtitleEn}
+              </p>
             </div>
 
-            {isAdmin && (
-              <button
-                type="button"
-                onClick={() => onUploadInto({ family: selectedFamily })}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-sky-700 text-white text-xs font-medium hover:bg-sky-800 whitespace-nowrap shrink-0"
-              >
-                <Upload className="w-3.5 h-3.5" />
-                {t.addNewModelBtn}
-              </button>
-            )}
+            <div className="relative z-10 flex items-center gap-2.5 shrink-0">
+              <div className="relative flex-1 sm:w-64">
+                <Search className="w-4 h-4 text-emerald-300 absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
+                <input
+                  type="text"
+                  value={searchTerm}
+                  onChange={(e) => setSearchTerm(e.target.value)}
+                  placeholder={lang === 'ar' ? 'ابحث برقم الموديل...' : 'Search model...'}
+                  className="w-full ps-9 pe-3 py-2.5 text-sm bg-[#08122b]/80 backdrop-blur-md border border-white/20 rounded-xl focus:outline-none focus:border-emerald-400 focus:ring-2 focus:ring-emerald-400/25 text-white placeholder:text-slate-400"
+                />
+              </div>
+
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => onUploadInto({ family: selectedFamily })}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-500 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  {t.addNewModelBtn}
+                </button>
+              )}
+            </div>
           </div>
-        </div>
+        </motion.div>
 
         {/* Models Grid */}
         {modelsInFamily.length === 0 ? (
-          <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-3">
-            <p className="text-sm font-medium text-slate-800">{t.noModelsYet}</p>
+          <div className="dcm-glass-tile rounded-2xl p-10 text-center space-y-3">
+            <p className="text-sm font-medium text-white">{t.noModelsYet}</p>
             {isAdmin && (
               <button
                 type="button"
                 onClick={() => onUploadInto({ family: selectedFamily })}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-medium hover:bg-slate-800"
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-500"
               >
                 <Upload className="w-3.5 h-3.5" />
                 {t.addNewModelBtn}
@@ -835,52 +1345,101 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            {modelsInFamily.map((m) => (
-              <button
+            {modelsInFamily.map((m, idx) => (
+              <SpotlightCard
                 key={m.modelCode}
-                type="button"
+                delay={Math.min(idx * 0.035, 0.35)}
+                glowColor={FAMILY_MEDIA[selectedFamily].glow}
                 onClick={() => openModel(m.modelCode)}
-                className="group text-start bg-white border border-slate-200 hover:border-sky-500 rounded-xl p-6 flex flex-col justify-between gap-5 transition-colors"
+                className="dcm-glass-tile dcm-card group rounded-2xl p-6 flex flex-col justify-between gap-5 w-full hover:border-emerald-400/50"
               >
-                <div className="flex items-start justify-between gap-2 w-full">
+                <div className="flex items-start justify-between gap-2 w-full relative z-10">
                   <div>
-                    <span className="text-xs text-slate-500 block mb-1" dir="ltr">
+                    <span className="text-xs font-semibold text-emerald-300 block mb-1" dir="ltr">
                       {selectedFamily}
                     </span>
-                    <h2 className="text-xl font-bold font-mono text-slate-900" dir="ltr">
+                    <h2 className="text-2xl font-extrabold font-mono text-white group-hover:text-emerald-200 transition-colors" dir="ltr">
                       {m.modelCode}
                     </h2>
                     {m.sharedWithLabel && (
-                      <p className="text-[11px] text-slate-500 mt-1" dir="auto">
+                      <p className="text-[11px] text-slate-400 mt-1" dir="auto">
                         {lang === 'ar'
-                          ? `نفس Wiring مع: ${m.sharedWithLabel} (BOM منفصل)`
-                          : `Shared wiring with ${m.sharedWithLabel} (separate BOM)`}
+                          ? `نفس Wiring مع: ${m.sharedWithLabel}${isAdmin ? ' (BOM منفصل)' : ''}`
+                          : `Shared wiring with ${m.sharedWithLabel}${isAdmin ? ' (separate BOM)' : ''}`}
                       </p>
                     )}
                   </div>
-                  <Chevron className="w-4 h-4 text-slate-400 group-hover:text-sky-700 mt-1" />
+                  <Chevron className="w-4 h-4 text-slate-400 group-hover:text-emerald-300 mt-1 transition-colors" />
                 </div>
 
-                <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center gap-2 text-xs text-slate-500 tabular-nums w-full">
+                <div className="pt-3 border-t border-white/10 flex flex-wrap items-center gap-2 text-xs text-slate-300/80 tabular-nums w-full relative z-10">
+                  {isAdmin && (
+                    <>
+                      <span>
+                        <strong className="text-emerald-300 font-semibold">{m.bomCount}</strong> BOM
+                      </span>
+                      <span aria-hidden="true" className="text-slate-500">·</span>
+                    </>
+                  )}
                   <span>
-                    <strong className="text-slate-800">{m.bomCount}</strong> BOM
+                    <strong className="text-white font-semibold">{m.wiringCount}</strong> Wiring
                   </span>
-                  <span aria-hidden="true">·</span>
+                  <span aria-hidden="true" className="text-slate-500">·</span>
                   <span>
-                    <strong className="text-slate-800">{m.wiringCount}</strong> Wiring
+                    <strong className="text-white font-semibold">{m.layoutCount}</strong> Layout
                   </span>
-                  <span aria-hidden="true">·</span>
+                  <span aria-hidden="true" className="text-slate-500">·</span>
                   <span>
-                    <strong className="text-slate-800">{m.layoutCount}</strong> Layout
-                  </span>
-                  <span aria-hidden="true">·</span>
-                  <span>
-                    <strong className="text-slate-800">{m.manualsCount}</strong> Manuals
+                    <strong className="text-white font-semibold">{m.manualsCount}</strong> Manuals
                   </span>
                 </div>
-              </button>
+              </SpotlightCard>
             ))}
           </div>
+        )}
+
+        {/* Gamak Motor Sizing Reference inside Air Handling Units (Admin Only) */}
+        {isAdmin && selectedFamily === 'Air Handling Units' && GAMAK_MOTORS.length > 0 && (
+          <section className="dcm-glass-tile rounded-2xl overflow-hidden">
+            <div className="px-4 py-3 border-b border-white/10 bg-white/[0.04] flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-bold text-white">
+                {lang === 'ar'
+                  ? 'جدول حسابات محركات AHU / SU — مرئي للإدارة فقط'
+                  : 'AHU / SU Motor Sizing Table — Admin Only'}
+              </h2>
+              <span className="text-xs text-slate-400 font-mono">{GAMAK_MOTORS.length} ratings</span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="bg-[#0b1940] text-slate-100 border-b border-white/10">
+                    <th className="py-2.5 px-4 text-start font-semibold whitespace-nowrap">kW</th>
+                    <th className="py-2.5 px-4 text-start font-semibold whitespace-nowrap">HP</th>
+                    <th className="py-2.5 px-4 text-start font-semibold whitespace-nowrap">Connection</th>
+                    <th className="py-2.5 px-4 text-end font-semibold whitespace-nowrap">FLA (A)</th>
+                    <th className="py-2.5 px-4 text-end font-semibold whitespace-nowrap">×1.25 (A)</th>
+                    <th className="py-2.5 px-4 text-end font-semibold whitespace-nowrap">Contactor (A)</th>
+                    <th className="py-2.5 px-4 text-start font-semibold whitespace-nowrap">O.L (A)</th>
+                    <th className="py-2.5 px-4 text-end font-semibold whitespace-nowrap">Cable (mm²)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {GAMAK_MOTORS.map((m) => (
+                    <tr key={`${m.kw}_${m.connection}`} className="border-b border-white/[0.07] last:border-0 hover:bg-emerald-500/10">
+                      <td className="py-2 px-4 font-mono font-semibold text-white">{m.kw}</td>
+                      <td className="py-2 px-4 font-mono text-slate-300">{m.hp}</td>
+                      <td className="py-2 px-4 font-mono text-slate-300">{m.connection}</td>
+                      <td className="py-2 px-4 text-end font-mono tabular-nums text-emerald-300">{m.fla}</td>
+                      <td className="py-2 px-4 text-end font-mono tabular-nums text-slate-400">{m.fla125}</td>
+                      <td className="py-2 px-4 text-end font-mono tabular-nums text-white">{m.contactorA}</td>
+                      <td className="py-2 px-4 font-mono text-slate-300">{m.overloadA}</td>
+                      <td className="py-2 px-4 text-end font-mono tabular-nums text-sky-300">{m.cableMm2}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
         )}
       </div>
     );
@@ -888,12 +1447,16 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
 
   // --- LEVEL 3: Inside Specific Model (Sub-tabs: BOM / Wiring / Layout / Manuals / Ask AI) ---
   const modelSubTabs: { id: ModelSubTab; label: string; count?: number; icon: React.ReactNode }[] = [
-    {
-      id: 'bom',
-      label: t.subTabBom,
-      count: modelBomItems.length,
-      icon: <TableProperties className="w-3.5 h-3.5" />,
-    },
+    ...(isAdmin
+      ? [
+          {
+            id: 'bom' as ModelSubTab,
+            label: t.subTabBom,
+            count: modelBomItems.length,
+            icon: <TableProperties className="w-3.5 h-3.5" />,
+          },
+        ]
+      : []),
     {
       id: 'wiring',
       label: t.subTabWiring,
@@ -922,109 +1485,224 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
   const isGeneralSelected =
     selectedModel === 'General' || selectedModel === 'عام (بدون موديل محدد)';
 
+  const activeSubTab: ModelSubTab = !isAdmin && subTab === 'bom' ? 'wiring' : subTab;
+
   const uploadPresetDocType: KbDocType =
-    subTab === 'wiring'
+    activeSubTab === 'wiring'
       ? 'wiring_diagram'
-      : subTab === 'layout'
+      : activeSubTab === 'layout'
         ? 'layout'
-        : subTab === 'manuals'
+        : activeSubTab === 'manuals'
           ? 'manual'
           : 'bom';
 
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8 space-y-6">
       {/* Breadcrumb */}
-      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
         <button
           type="button"
           onClick={() => {
             setSelectedModel(null);
             setSelectedFamily(null);
           }}
-          className="text-slate-600 hover:text-slate-900 font-medium"
+          className="text-slate-300 hover:text-emerald-300 font-medium transition-colors"
         >
           {t.backToFamilies}
         </button>
-        <span aria-hidden="true">/</span>
+        <span aria-hidden="true" className="text-slate-600">/</span>
         <button
           type="button"
           onClick={() => setSelectedModel(null)}
-          className="text-slate-600 hover:text-slate-900 font-medium"
+          className="text-slate-300 hover:text-emerald-300 font-medium transition-colors"
         >
           {lang === 'ar' ? familyMeta?.labelAr : familyMeta?.labelEn}
         </button>
-        <span aria-hidden="true">/</span>
-        <span className="text-slate-900 font-mono font-semibold" dir="ltr">
+        <span aria-hidden="true" className="text-slate-600">/</span>
+        <span className="text-white font-mono font-semibold" dir="ltr">
           {selectedModel}
         </span>
       </div>
 
-      {/* Model Header */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-        <div>
-          <p className="text-xs text-sky-700 font-medium mb-1">
-            {lang === 'ar' ? familyMeta?.labelAr : familyMeta?.labelEn}
-          </p>
-          <h1 className="text-2xl sm:text-3xl font-bold font-mono text-slate-900 tracking-tight" dir="ltr">
-            {selectedModel}
-          </h1>
+      {/* Deep-Midnight Model Header + Dark Glass Electrical Sizing Strip */}
+      <motion.section
+        initial={{ opacity: 0, y: 16 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
+        className="dcm-glass-tile rounded-3xl overflow-hidden shadow-[0_28px_64px_-26px_rgba(0,0,0,0.85)]"
+      >
+        <div className="relative p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4 overflow-hidden bg-[#060f28]">
+          <img
+            src={FAMILY_MEDIA[selectedFamily].img}
+            alt={familyMeta?.labelEn || selectedFamily}
+            referrerPolicy="no-referrer"
+            className="absolute inset-0 w-full h-full object-cover opacity-30"
+          />
+          <div className="absolute inset-0 bg-gradient-to-r from-[#04091a]/95 via-[#091840]/80 to-[#052d1f]/60" />
+
+          <div className="relative z-10">
+            <p className="text-xs font-bold text-emerald-300 mb-1">
+              {lang === 'ar' ? familyMeta?.labelAr : familyMeta?.labelEn}
+            </p>
+            <h1 className="text-3xl sm:text-4xl font-extrabold font-mono text-white tracking-tight" dir="ltr">
+              {selectedModel}
+            </h1>
+            {selectedFamily === 'UX' && (
+              <p className="text-xs text-sky-200/90 mt-1.5 font-medium">
+                {lang === 'ar'
+                  ? `وحدة باكدج (Packaged Unit) · نفس وايرنج SCX ${selectedModel}`
+                  : `Packaged Unit · Same wiring as SCX ${selectedModel}`}
+              </p>
+            )}
+            {selectedFamily === 'SCX' && (
+              <p className="text-xs text-emerald-200/90 mt-1.5 font-medium">
+                {lang === 'ar'
+                  ? 'وحدة سبليت مع AHU (Split Unit)'
+                  : 'Split Unit (with AHU)'}
+              </p>
+            )}
+            {isAdmin && workbookBomBundle.meta?.productPn && (
+              <p className="text-[11px] font-mono text-slate-300 mt-1 truncate max-w-xl" dir="ltr">
+                {workbookBomBundle.meta.productPn.split('||')[0].trim()}
+              </p>
+            )}
+          </div>
+
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() =>
+                onUploadInto({
+                  family: selectedFamily,
+                  modelCode: isGeneralSelected ? '' : selectedModel,
+                  docType: uploadPresetDocType,
+                })
+              }
+              className="relative z-10 inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-500 transition-colors whitespace-nowrap shrink-0 w-fit"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              {t.addModelPrompt}
+            </button>
+          )}
         </div>
 
-        {isAdmin && (
-          <button
-            type="button"
-            onClick={() =>
-              onUploadInto({
-                family: selectedFamily,
-                modelCode: isGeneralSelected ? '' : selectedModel,
-                docType: uploadPresetDocType,
-              })
-            }
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-sky-700 text-white text-xs font-medium hover:bg-sky-800 whitespace-nowrap shrink-0 w-fit"
-          >
-            <Upload className="w-3.5 h-3.5" />
-            {t.addModelPrompt}
-          </button>
+        {/* Distributed Electrical Sizing, Busbar & MCCB Spec Strip (SCX & CHX) */}
+        {activeElectricalSpec && (
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 divide-y lg:divide-y-0 lg:divide-x rtl:lg:divide-x-reverse divide-white/10 text-xs bg-[#07102a]/85 border-t border-white/10">
+            <div className="p-4">
+              <span className="text-slate-400 block mb-1">
+                {lang === 'ar' ? 'الكمبريسور' : 'Compressors'}
+              </span>
+              <strong className="font-mono text-white text-[13px] block dir-ltr">
+                {activeElectricalSpec.compressorCount || '—'}× {activeElectricalSpec.compressorModel || '—'}
+              </strong>
+              <span className="text-[11px] text-slate-400 font-mono" dir="ltr">
+                FLA {activeElectricalSpec.compressorFla || '—'}A · CC {activeElectricalSpec.compressorContactor || '—'}A
+              </span>
+            </div>
+            <div className="p-4">
+              <span className="text-slate-400 block mb-1">
+                {lang === 'ar' ? 'أوفرلود وكابل' : 'Overload & Cable'}
+              </span>
+              <strong className="font-mono text-white text-[13px] block dir-ltr">
+                {activeElectricalSpec.compressorOverload || '—'} A
+              </strong>
+              <span className="text-[11px] text-slate-400 font-mono" dir="ltr">
+                Cable {activeElectricalSpec.compCableSizeMm2 || '—'} mm²
+              </span>
+            </div>
+            <div className="p-4">
+              <span className="text-slate-400 block mb-1">
+                {lang === 'ar' ? 'مراوح الكوندنسر' : 'Condenser Fans'}
+              </span>
+              <strong className="font-mono text-white text-[13px] block dir-ltr">
+                {activeElectricalSpec.condFanCount || '—'}× {activeElectricalSpec.condFanDiameterMm || '—'} mm
+              </strong>
+              <span className="text-[11px] text-slate-400 font-mono" dir="ltr">
+                {activeElectricalSpec.condFanPowerW || '—'}W · CCF {activeElectricalSpec.condFanContactor || '—'}A
+              </span>
+            </div>
+            <div className="p-4">
+              <span className="text-slate-400 block mb-1">
+                {lang === 'ar' ? 'القاطع الرئيسي (MCCB)' : 'Main Breaker'}
+              </span>
+              <strong
+                className={`text-[13px] block ${
+                  isStandardMccbModel(activeElectricalSpec.modelCode)
+                    ? 'font-mono text-emerald-300'
+                    : 'text-sky-200'
+                }`}
+                dir={isStandardMccbModel(activeElectricalSpec.modelCode) ? 'ltr' : 'auto'}
+              >
+                {getMainBreakerDisplay(activeElectricalSpec.modelCode, activeElectricalSpec, lang)}
+              </strong>
+              <span className="text-[11px] text-slate-400 font-mono" dir="ltr">
+                Total FLA {activeElectricalSpec.totalFla || '—'} A
+              </span>
+            </div>
+            <div className="p-4">
+              <span className="text-slate-400 block mb-1">
+                {lang === 'ar' ? 'البارة النحاسية (Busbar)' : 'Copper Busbar'}
+              </span>
+              <strong className="font-mono text-white text-[13px] block dir-ltr">
+                {activeElectricalSpec.busbarSize || 'N/A'}
+              </strong>
+              <span className="text-[11px] text-slate-400 font-mono" dir="ltr">
+                {activeElectricalSpec.busbarLengthCm && activeElectricalSpec.busbarLengthCm !== 'N/A'
+                  ? `L = ${activeElectricalSpec.busbarLengthCm} cm`
+                  : '—'}
+              </span>
+            </div>
+          </div>
         )}
-      </div>
+      </motion.section>
 
-      {/* Sub-Tabs Strictly INSIDE the Model */}
-      <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto w-fit max-w-full">
+      {/* Sub-Tabs Strictly INSIDE the Model with Sliding Pill */}
+      <div className="flex items-center gap-1 p-1 bg-white/[0.05] border border-white/10 rounded-xl overflow-x-auto w-fit max-w-full">
         {modelSubTabs.map((tabItem) => (
           <button
             key={tabItem.id}
             type="button"
             onClick={() => setSubTab(tabItem.id)}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-              subTab === tabItem.id
-                ? 'bg-white text-slate-900 shadow-sm'
-                : 'text-slate-600 hover:text-slate-900'
+            className={`relative inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+              activeSubTab === tabItem.id
+                ? 'text-white'
+                : 'text-slate-300/80 hover:text-white'
             }`}
           >
-            {tabItem.icon}
-            <span>{tabItem.label}</span>
-            {typeof tabItem.count === 'number' && (
-              <span className="text-[11px] font-mono tabular-nums text-slate-500">
-                ({tabItem.count})
-              </span>
+            {activeSubTab === tabItem.id && (
+              <motion.span
+                layoutId="dcm-model-subtab"
+                transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                className="absolute inset-0 rounded-lg bg-gradient-to-r from-[#1d4ed8] to-[#059669] shadow-[0_6px_18px_-6px_rgba(16,185,129,0.55)]"
+              />
             )}
+            <span className="relative z-10 inline-flex items-center gap-1.5">
+              {tabItem.icon}
+              <span>{tabItem.label}</span>
+              {typeof tabItem.count === 'number' && (
+                <span className="text-[11px] font-mono tabular-nums opacity-80">
+                  ({tabItem.count})
+                </span>
+              )}
+            </span>
           </button>
         ))}
       </div>
 
-      {/* Sub-tab 1: Bill of Materials (Separated per Configuration) */}
-      {subTab === 'bom' && (
+      {/* Sub-tab 1: Bill of Materials (Admin Only — Separated per Configuration) */}
+      {isAdmin && activeSubTab === 'bom' && (
         <div className="space-y-5">
           {/* Machine Configuration Switcher Bar */}
-          <div className="flex flex-wrap items-center justify-between gap-3 bg-white border border-slate-200 rounded-xl p-3">
+          <div className="flex flex-wrap items-center justify-between gap-3 dcm-glass-tile rounded-xl p-3">
             <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => setSelectedVariation('__all__')}
-                className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
                   selectedVariation === '__all__'
-                    ? 'bg-[#1b2b6e] text-white'
-                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-white/[0.06] text-slate-200 hover:bg-white/10'
                 }`}
               >
                 {t.allVariations}{' '}
@@ -1038,10 +1716,10 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
                     key={varKey || '__standard__'}
                     type="button"
                     onClick={() => setSelectedVariation(varKey)}
-                    className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                    className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
                       selectedVariation === varKey
-                        ? 'bg-[#1b2b6e] text-white'
-                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-white/[0.06] text-slate-200 hover:bg-white/10'
                     }`}
                   >
                     {formatVariation(varKey, lang)}{' '}
@@ -1062,7 +1740,7 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
                     variation: selectedVariation === '__all__' ? '' : selectedVariation,
                   })
                 }
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#1e6b34] text-white text-xs font-medium hover:bg-[#175529] whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-medium hover:bg-emerald-500 whitespace-nowrap shrink-0"
               >
                 <Upload className="w-3.5 h-3.5" />
                 {lang === 'ar' ? 'رفع BOM لهذا التجهيز' : 'Upload BOM'}
@@ -1079,7 +1757,7 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
                 value={bomSearch}
                 onChange={(e) => setBomSearch(e.target.value)}
                 placeholder={t.searchBom}
-                className="w-full ps-9 pe-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-sky-600"
+                className="w-full ps-9 pe-3 py-2 text-sm bg-white/[0.06] border border-white/15 rounded-xl text-white placeholder:text-slate-400 focus:outline-none focus:border-emerald-400"
               />
             </div>
 
@@ -1087,7 +1765,7 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
               <button
                 type="button"
                 onClick={() => handleExportBomGroup(modelBomItems, 'all')}
-                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0 w-fit"
+                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-white/15 bg-white/[0.06] text-xs font-medium text-slate-200 hover:bg-white/10 whitespace-nowrap shrink-0 w-fit"
               >
                 <Download className="w-3.5 h-3.5" />
                 {t.exportCsv}
@@ -1097,59 +1775,53 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
 
           {/* Separate BOM Sections Per Configuration */}
           {visibleBomGroups.length === 0 ? (
-            <div className="bg-white border border-slate-200 rounded-xl p-8 sm:p-10 text-center space-y-5">
+            <div className="dcm-glass-tile rounded-2xl p-8 sm:p-10 text-center space-y-5">
               <div className="space-y-2">
-                <TableProperties className="w-8 h-8 text-slate-300 mx-auto" />
-                <p className="text-sm font-semibold text-slate-800">{t.emptyTabTitle}</p>
-                <p className="text-xs text-slate-500 max-w-lg mx-auto">
-                  {isAdmin
-                    ? lang === 'ar'
-                      ? 'كل تجهيز (Variation) يحتفظ بجدول الـ Bill of Materials الخاص به بشكل منفصل تماماً. اختر التجهيز لرفع جدول الكميات الخاص به.'
-                      : 'Each configuration keeps its own separate Bill of Materials. Choose one below to upload its BOM.'
-                    : lang === 'ar'
-                      ? 'لم تُنشر جداول الكميات (BOM) لهذا الموديل بعد.'
-                      : 'No Bill of Materials records have been published for this model yet.'}
+                <TableProperties className="w-8 h-8 text-slate-500 mx-auto" />
+                <p className="text-sm font-semibold text-white">{t.emptyTabTitle}</p>
+                <p className="text-xs text-slate-400 max-w-lg mx-auto">
+                  {lang === 'ar'
+                    ? 'كل تجهيز (Variation) يحتفظ بجدول الـ Bill of Materials الخاص به بشكل منفصل تماماً. اختر التجهيز لرفع جدول الكميات الخاص به.'
+                    : 'Each configuration keeps its own separate Bill of Materials. Choose one below to upload its BOM.'}
                 </p>
               </div>
 
-              {isAdmin && (
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-3 max-w-3xl mx-auto text-start">
-                  {VARIATION_PRESETS.map((vp) => (
-                    <button
-                      key={vp.value}
-                      type="button"
-                      onClick={() =>
-                        onUploadInto({
-                          family: selectedFamily,
-                          modelCode: isGeneralSelected ? '' : selectedModel,
-                          docType: 'bom',
-                          variation: vp.value,
-                        })
-                      }
-                      className="flex items-center justify-between gap-2 px-4 py-3 rounded-lg border border-slate-200 bg-slate-50 hover:bg-white hover:border-[#1b2b6e] text-xs text-slate-800 transition-colors"
-                    >
-                      <span className="font-medium leading-snug">
-                        {lang === 'ar' ? vp.labelAr : vp.labelEn}
-                      </span>
-                      <Upload className="w-3.5 h-3.5 text-[#1b2b6e] shrink-0" />
-                    </button>
-                  ))}
-                </div>
-              )}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 max-w-3xl mx-auto text-start">
+                {VARIATION_PRESETS.map((vp) => (
+                  <button
+                    key={vp.value}
+                    type="button"
+                    onClick={() =>
+                      onUploadInto({
+                        family: selectedFamily,
+                        modelCode: isGeneralSelected ? '' : selectedModel,
+                        docType: 'bom',
+                        variation: vp.value,
+                      })
+                    }
+                    className="flex items-center justify-between gap-2 px-4 py-3 rounded-xl border border-white/15 bg-white/[0.05] hover:bg-white/10 hover:border-emerald-400/50 text-xs text-slate-200 transition-colors"
+                  >
+                    <span className="font-medium leading-snug">
+                      {lang === 'ar' ? vp.labelAr : vp.labelEn}
+                    </span>
+                    <Upload className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                  </button>
+                ))}
+              </div>
             </div>
           ) : (
             <div className="space-y-5">
               {visibleBomGroups.map((group) => (
                 <section
                   key={group.key || '__standard__'}
-                  className="bg-white border border-slate-200 rounded-xl overflow-hidden"
+                  className="dcm-glass-tile rounded-2xl overflow-hidden"
                 >
-                  <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/80 flex flex-wrap items-center justify-between gap-2">
+                  <div className="px-4 py-3 border-b border-white/10 bg-white/[0.04] flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
-                      <h2 className="text-sm font-bold text-[#1b2b6e]">
+                      <h2 className="text-sm font-bold text-white">
                         {formatVariation(group.key, lang)}
                       </h2>
-                      <span className="text-xs text-slate-500 font-mono tabular-nums">
+                      <span className="text-xs text-emerald-300 font-mono tabular-nums">
                         ({group.items.length})
                       </span>
                     </div>
@@ -1159,34 +1831,32 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
                         <button
                           type="button"
                           onClick={() => handleExportBomGroup(group.items, group.key || 'general')}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-slate-200 bg-white text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-white/15 bg-white/[0.06] text-[11px] font-medium text-slate-200 hover:bg-white/10"
                         >
                           <Download className="w-3 h-3" />
                           {t.exportCsv}
                         </button>
                       )}
-                      {isAdmin && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onUploadInto({
-                              family: selectedFamily,
-                              modelCode: isGeneralSelected ? '' : selectedModel,
-                              docType: 'bom',
-                              variation: group.key,
-                            })
-                          }
-                          className="inline-flex items-center gap-1 text-xs font-medium text-[#1e6b34] hover:underline whitespace-nowrap"
-                        >
-                          <Upload className="w-3 h-3" />
-                          {lang === 'ar' ? 'رفع BOM' : 'Upload BOM'}
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUploadInto({
+                            family: selectedFamily,
+                            modelCode: isGeneralSelected ? '' : selectedModel,
+                            docType: 'bom',
+                            variation: group.key,
+                          })
+                        }
+                        className="inline-flex items-center gap-1 text-xs font-medium text-emerald-300 hover:underline whitespace-nowrap"
+                      >
+                        <Upload className="w-3 h-3" />
+                        {lang === 'ar' ? 'رفع BOM' : 'Upload BOM'}
+                      </button>
                     </div>
                   </div>
 
                   {group.items.length === 0 ? (
-                    <div className="px-4 py-6 text-center text-xs text-slate-500">
+                    <div className="px-4 py-6 text-center text-xs text-slate-400">
                       {lang === 'ar'
                         ? `لا يوجد Bill of Materials مرفوع لتجهيز ${formatVariation(group.key, lang)} بعد.`
                         : `No Bill of Materials uploaded for ${formatVariation(group.key, lang)} yet.`}
@@ -1195,7 +1865,7 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
                     <div className="overflow-x-auto">
                       <table className="w-full text-xs">
                         <thead>
-                          <tr className="border-b border-slate-200 bg-white text-slate-600">
+                          <tr className="bg-[#0b1940] text-slate-100 border-b border-white/10">
                             <th className="py-2.5 px-4 text-start font-semibold whitespace-nowrap">{t.colPartNo}</th>
                             <th className="py-2.5 px-4 text-start font-semibold whitespace-nowrap">{t.colDesc}</th>
                             <th className="py-2.5 px-4 text-start font-semibold whitespace-nowrap">{t.colSpec}</th>
@@ -1206,23 +1876,23 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
                         </thead>
                         <tbody>
                           {group.items.map((item) => (
-                            <tr key={item.id} className="border-b border-slate-100 last:border-0 hover:bg-slate-50/70">
-                              <td className="py-2.5 px-4 font-mono font-medium text-slate-900 whitespace-nowrap" dir="ltr">
+                            <tr key={item.id} className="border-b border-white/[0.07] last:border-0 odd:bg-transparent even:bg-white/[0.02] hover:bg-emerald-500/10 transition-colors">
+                              <td className="py-2.5 px-4 font-mono font-medium text-emerald-300 whitespace-nowrap" dir="ltr">
                                 {item.partNumber}
                               </td>
-                              <td className="py-2.5 px-4 text-slate-800 dir-auto min-w-[200px]">
+                              <td className="py-2.5 px-4 text-slate-100 dir-auto min-w-[200px]">
                                 {item.description}
                               </td>
-                              <td className="py-2.5 px-4 text-slate-600 dir-auto min-w-[180px]">
+                              <td className="py-2.5 px-4 text-slate-300 dir-auto min-w-[180px]">
                                 {item.specification || '—'}
                               </td>
-                              <td className="py-2.5 px-4 text-slate-600 whitespace-nowrap">
+                              <td className="py-2.5 px-4 text-slate-300 whitespace-nowrap">
                                 {item.manufacturer || '—'}
                               </td>
-                              <td className="py-2.5 px-4 text-end font-mono tabular-nums text-slate-900 whitespace-nowrap" dir="ltr">
-                                {item.qty} <span className="text-slate-500">{item.unit}</span>
+                              <td className="py-2.5 px-4 text-end font-mono tabular-nums text-white whitespace-nowrap" dir="ltr">
+                                {item.qty} <span className="text-slate-400">{item.unit}</span>
                               </td>
-                              <td className="py-2.5 px-4 font-mono text-slate-600 whitespace-nowrap" dir="ltr">
+                              <td className="py-2.5 px-4 font-mono text-sky-300 whitespace-nowrap" dir="ltr">
                                 {item.referenceTag || '—'}
                               </td>
                             </tr>
@@ -1239,18 +1909,18 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
       )}
 
       {/* Sub-tab 2: Wiring Diagrams (Organized by the 3 Core Configurations) */}
-      {subTab === 'wiring' && (
+      {activeSubTab === 'wiring' && (
         <div className="space-y-5">
           {/* Machine Configuration Switcher Bar */}
-          <div className="flex flex-wrap items-center justify-between gap-3 bg-white border border-slate-200 rounded-xl p-3">
+          <div className="flex flex-wrap items-center justify-between gap-3 dcm-glass-tile rounded-xl p-3">
             <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => setSelectedVariation('__all__')}
-                className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
                   selectedVariation === '__all__'
-                    ? 'bg-[#1b2b6e] text-white'
-                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-white/[0.06] text-slate-200 hover:bg-white/10'
                 }`}
               >
                 {t.allVariations}{' '}
@@ -1266,10 +1936,10 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
                     key={varKey || '__standard__'}
                     type="button"
                     onClick={() => setSelectedVariation(varKey)}
-                    className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                    className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
                       selectedVariation === varKey
-                        ? 'bg-[#1b2b6e] text-white'
-                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-white/[0.06] text-slate-200 hover:bg-white/10'
                     }`}
                   >
                     {formatVariation(varKey, lang)}{' '}
@@ -1290,7 +1960,7 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
                     variation: selectedVariation === '__all__' ? '' : selectedVariation,
                   })
                 }
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#1e6b34] text-white text-xs font-medium hover:bg-[#175529] whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-medium hover:bg-emerald-500 whitespace-nowrap shrink-0"
               >
                 <Upload className="w-3.5 h-3.5" />
                 {selectedVariation === '__all__'
@@ -1303,15 +1973,15 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
           </div>
 
           {wiringDocs.length === 0 ? (
-            <div className="bg-white border border-slate-200 rounded-xl p-8 sm:p-10 text-center space-y-5">
+            <div className="dcm-glass-tile rounded-2xl p-8 sm:p-10 text-center space-y-5">
               <div className="space-y-2">
-                <FileCode2 className="w-8 h-8 text-slate-300 mx-auto" />
-                <p className="text-sm font-semibold text-slate-800">{t.emptyTabTitle}</p>
-                <p className="text-xs text-slate-500 max-w-lg mx-auto">
+                <FileCode2 className="w-8 h-8 text-slate-500 mx-auto" />
+                <p className="text-sm font-semibold text-white">{t.emptyTabTitle}</p>
+                <p className="text-xs text-slate-400 max-w-lg mx-auto">
                   {isAdmin
                     ? lang === 'ar'
-                      ? 'ارفع مخطط الوايرنج لكل تجهيز على حدة ليظهر مرتباً تحت الموديل مباشرة مع جدول الـ Bill of Materials الخاص به.'
-                      : 'Upload a wiring diagram for each configuration separately so it stays grouped alongside its own Bill of Materials.'
+                      ? 'ارفع مخطط الوايرنج لكل تجهيز على حدة ليظهر مرتباً تحت الموديل مباشرة.'
+                      : 'Upload a wiring diagram for each configuration separately so it stays grouped under this model.'
                     : lang === 'ar'
                       ? 'لم تُنشر مخططات الوايرنج لهذا الموديل بعد.'
                       : 'No wiring diagrams have been published for this model yet.'}
@@ -1332,12 +2002,12 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
                           variation: vp.value,
                         })
                       }
-                      className="flex items-center justify-between gap-2 px-4 py-3 rounded-lg border border-slate-200 bg-slate-50 hover:bg-white hover:border-[#1b2b6e] text-xs text-slate-800 transition-colors"
+                      className="flex items-center justify-between gap-2 px-4 py-3 rounded-xl border border-white/15 bg-white/[0.05] hover:bg-white/10 hover:border-emerald-400/50 text-xs text-slate-200 transition-colors"
                     >
                       <span className="font-medium leading-snug">
                         {lang === 'ar' ? vp.labelAr : vp.labelEn}
                       </span>
-                      <Upload className="w-3.5 h-3.5 text-[#1b2b6e] shrink-0" />
+                      <Upload className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
                     </button>
                   ))}
                 </div>
@@ -1347,12 +2017,12 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
             <div className="space-y-6">
               {visibleWiringGroups.map((group) => (
                 <section key={group.key || '__standard__'} className="space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-white/10">
                     <div className="flex items-center gap-2">
-                      <h2 className="text-sm font-bold text-[#1b2b6e]">
+                      <h2 className="text-sm font-bold text-white">
                         {formatVariation(group.key, lang)}
                       </h2>
-                      <span className="text-xs text-slate-500 font-mono tabular-nums">
+                      <span className="text-xs text-emerald-300 font-mono tabular-nums">
                         ({group.items.length})
                       </span>
                     </div>
@@ -1367,7 +2037,7 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
                             variation: group.key,
                           })
                         }
-                        className="inline-flex items-center gap-1 text-xs font-medium text-[#1b2b6e] hover:underline whitespace-nowrap"
+                        className="inline-flex items-center gap-1 text-xs font-medium text-emerald-300 hover:underline whitespace-nowrap"
                       >
                         <Upload className="w-3 h-3" />
                         {t.uploadVariationBtn}
@@ -1376,7 +2046,7 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
                   </div>
 
                   {group.items.length === 0 ? (
-                    <div className="bg-white border border-slate-200 rounded-xl px-4 py-6 text-center text-xs text-slate-500">
+                    <div className="dcm-glass-tile rounded-xl px-4 py-6 text-center text-xs text-slate-400">
                       {lang === 'ar'
                         ? `لا يوجد مخطط وايرنج مرفوع لتجهيز ${formatVariation(group.key, lang)} بعد.`
                         : `No wiring diagram uploaded for ${formatVariation(group.key, lang)} yet.`}
@@ -1385,47 +2055,58 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                       {group.items.map((doc) => {
                         const hasImg = doc.mimeType.startsWith('image/') && Boolean(doc.fileUrl);
+                        const isPdf = doc.mimeType === 'application/pdf' && Boolean(doc.fileUrl);
+                        const fallbackImg = FAMILY_MEDIA[selectedFamily]?.img || ASSETS.famUx;
                         return (
                           <article
                             key={doc.id}
-                            className="bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col hover:border-slate-300 transition-colors"
+                            className="dcm-glass-tile dcm-card rounded-2xl overflow-hidden flex flex-col hover:border-emerald-400/50 group"
                           >
                             <button
                               type="button"
                               onClick={() => onSelectDoc(doc)}
-                              className="h-44 w-full bg-slate-100 border-b border-slate-200 overflow-hidden block"
+                              className="h-44 w-full bg-[#050b1c] border-b border-white/10 overflow-hidden block relative"
                             >
                               <img
-                                src={hasImg ? doc.fileUrl : ASSETS.scxPanel}
+                                src={hasImg ? doc.fileUrl : fallbackImg}
                                 alt={doc.title}
                                 referrerPolicy="no-referrer"
                                 onError={(e) => {
-                                  if (e.currentTarget.src !== ASSETS.scxPanel) {
-                                    e.currentTarget.src = ASSETS.scxPanel;
+                                  if (e.currentTarget.src !== fallbackImg) {
+                                    e.currentTarget.src = fallbackImg;
                                   }
                                 }}
-                                className="w-full h-full object-cover"
+                                className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
                               />
+                              {isPdf && (
+                                <span
+                                  dir="ltr"
+                                  className="absolute bottom-3 start-3 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#04091a]/85 border border-emerald-400/40 backdrop-blur-sm text-[11px] font-mono font-bold text-emerald-300"
+                                >
+                                  <FileText className="w-3.5 h-3.5" />
+                                  PDF
+                                </span>
+                              )}
                             </button>
                             <div className="p-5 flex-1 flex flex-col justify-between gap-3">
                               <div>
-                                <p className="text-xs text-slate-500 mb-1">
+                                <p className="text-xs text-emerald-300 font-medium mb-1">
                                   {formatVariation(
                                     toCanonicalVariationKey(doc.variation, doc.docType, doc.title),
                                     lang,
                                   )}
                                 </p>
-                                <h3 className="text-sm font-semibold text-slate-900 mb-1 dir-auto">
+                                <h3 className="text-sm font-bold text-white mb-1 dir-auto">
                                   {doc.title}
                                 </h3>
-                                <p className="text-xs text-slate-600 line-clamp-2 dir-auto">
+                                <p className="text-xs text-slate-300/80 line-clamp-2 dir-auto">
                                   {doc.summary}
                                 </p>
                               </div>
                               <button
                                 type="button"
                                 onClick={() => onSelectDoc(doc)}
-                                className="text-xs font-medium text-[#1b2b6e] hover:underline text-start"
+                                className="text-xs font-semibold text-sky-300 hover:text-emerald-300 text-start transition-colors"
                               >
                                 {t.viewDetails}
                               </button>
@@ -1443,17 +2124,17 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
       )}
 
       {/* Sub-tab 3: Machine Layout (Dedicated to this Model) */}
-      {subTab === 'layout' && (
+      {activeSubTab === 'layout' && (
         <div>
           {layoutDocs.length === 0 ? (
-            <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-3">
-              <LayoutGrid className="w-8 h-8 text-slate-300 mx-auto" />
-              <p className="text-sm font-semibold text-slate-800">
+            <div className="dcm-glass-tile rounded-2xl p-10 text-center space-y-3">
+              <LayoutGrid className="w-8 h-8 text-slate-500 mx-auto" />
+              <p className="text-sm font-semibold text-white">
                 {lang === 'ar'
                   ? `لا يوجد Layout مرفوع لموديل ${selectedModel} بعد`
                   : `No Layout drawing uploaded for ${selectedModel} yet`}
               </p>
-              <p className="text-xs text-slate-500 max-w-md mx-auto">
+              <p className="text-xs text-slate-400 max-w-md mx-auto">
                 {isAdmin
                   ? lang === 'ar'
                     ? 'ارفع رسمة الـ Layout (أبعاد وتصميم الوحدة العام) الخاصة بهذا الموديل لتظهر هنا لكل الزوار.'
@@ -1472,7 +2153,7 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
                       docType: 'layout',
                     })
                   }
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#1b2b6e] text-white text-xs font-medium hover:bg-[#142052]"
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-600 text-white text-xs font-medium hover:bg-emerald-500"
                 >
                   <Upload className="w-3.5 h-3.5" />
                   {lang === 'ar' ? 'رفع Layout لهذا الموديل' : 'Upload Model Layout'}
@@ -1492,7 +2173,7 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
                         docType: 'layout',
                       })
                     }
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1e6b34] text-white text-xs font-medium hover:bg-[#175529]"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 text-white text-xs font-medium hover:bg-emerald-500"
                   >
                     <Upload className="w-3.5 h-3.5" />
                     {lang === 'ar' ? 'إضافة Layout' : 'Add Layout'}
@@ -1505,41 +2186,41 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
                   return (
                     <article
                       key={doc.id}
-                      className="bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col hover:border-slate-300 transition-colors"
+                      className="dcm-glass-tile dcm-card rounded-2xl overflow-hidden flex flex-col hover:border-emerald-400/50 group"
                     >
                       <button
                         type="button"
                         onClick={() => onSelectDoc(doc)}
-                        className="h-48 w-full bg-slate-100 border-b border-slate-200 overflow-hidden block"
+                        className="h-48 w-full bg-[#050b1c] border-b border-white/10 overflow-hidden block"
                       >
                         <img
-                          src={hasImg ? doc.fileUrl : ASSETS.chillerDiagram}
+                          src={hasImg ? doc.fileUrl : ASSETS.famChw}
                           alt={doc.title}
                           referrerPolicy="no-referrer"
                           onError={(e) => {
-                            if (e.currentTarget.src !== ASSETS.chillerDiagram) {
-                              e.currentTarget.src = ASSETS.chillerDiagram;
+                            if (e.currentTarget.src !== ASSETS.famChw) {
+                              e.currentTarget.src = ASSETS.famChw;
                             }
                           }}
-                          className="w-full h-full object-cover"
+                          className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
                         />
                       </button>
                       <div className="p-5 flex-1 flex flex-col justify-between gap-3">
                         <div>
-                          <p className="text-xs text-[#1e6b34] font-medium mb-1">
+                          <p className="text-xs text-emerald-300 font-medium mb-1">
                             {formatDocType('layout', lang)}
                           </p>
-                          <h3 className="text-sm font-semibold text-slate-900 mb-1 dir-auto">
+                          <h3 className="text-sm font-bold text-white mb-1 dir-auto">
                             {doc.title}
                           </h3>
-                          <p className="text-xs text-slate-600 line-clamp-2 dir-auto">
+                          <p className="text-xs text-slate-300/80 line-clamp-2 dir-auto">
                             {doc.summary}
                           </p>
                         </div>
                         <button
                           type="button"
                           onClick={() => onSelectDoc(doc)}
-                          className="text-xs font-medium text-[#1b2b6e] hover:underline text-start"
+                          className="text-xs font-semibold text-sky-300 hover:text-emerald-300 text-start transition-colors"
                         >
                           {t.viewDetails}
                         </button>
@@ -1554,13 +2235,13 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
       )}
 
       {/* Sub-tab 3: Manuals & Specs */}
-      {subTab === 'manuals' && (
+      {activeSubTab === 'manuals' && (
         <div>
           {manualDocs.length === 0 ? (
-            <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-3">
-              <FileText className="w-8 h-8 text-slate-300 mx-auto" />
-              <p className="text-sm font-semibold text-slate-800">{t.emptyTabTitle}</p>
-              <p className="text-xs text-slate-500 max-w-md mx-auto">
+            <div className="dcm-glass-tile rounded-2xl p-10 text-center space-y-3">
+              <FileText className="w-8 h-8 text-slate-500 mx-auto" />
+              <p className="text-sm font-semibold text-white">{t.emptyTabTitle}</p>
+              <p className="text-xs text-slate-400 max-w-md mx-auto">
                 {isAdmin
                   ? t.emptyTabDesc
                   : lang === 'ar'
@@ -1577,7 +2258,7 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
                       docType: 'manual',
                     })
                   }
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-medium hover:bg-slate-800"
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-600 text-white text-xs font-medium hover:bg-emerald-500"
                 >
                   <Upload className="w-3.5 h-3.5" />
                   {lang === 'ar' ? 'رفع Manual أو مواصفات' : 'Upload Manual / Spec'}
@@ -1589,23 +2270,23 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
               {manualDocs.map((doc) => (
                 <article
                   key={doc.id}
-                  className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between gap-4 hover:border-slate-300 transition-colors"
+                  className="dcm-glass-tile dcm-card rounded-2xl p-5 flex flex-col justify-between gap-4 hover:border-emerald-400/50"
                 >
                   <div>
-                    <p className="text-xs text-slate-500 mb-1.5">
+                    <p className="text-xs text-emerald-300 font-medium mb-1.5">
                       {formatDocType(doc.docType, lang)}
                     </p>
-                    <h3 className="text-[15px] font-semibold text-slate-900 mb-1.5 dir-auto">
+                    <h3 className="text-[15px] font-bold text-white mb-1.5 dir-auto">
                       {doc.title}
                     </h3>
-                    <p className="text-xs text-slate-600 line-clamp-3 dir-auto">
+                    <p className="text-xs text-slate-300/80 line-clamp-3 dir-auto">
                       {doc.summary || doc.extractedText.slice(0, 180)}
                     </p>
                   </div>
                   <button
                     type="button"
                     onClick={() => onSelectDoc(doc)}
-                    className="text-xs font-medium text-sky-700 hover:text-sky-900 text-start"
+                    className="text-xs font-semibold text-sky-300 hover:text-emerald-300 text-start transition-colors"
                   >
                     {t.viewDetails}
                   </button>
@@ -1617,33 +2298,34 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
       )}
 
       {/* Sub-tab 4: Ask AI Scoped Strictly to THIS Model */}
-      {subTab === 'ask' && (
-        <div className="bg-white border border-slate-200 rounded-xl flex flex-col overflow-hidden min-h-[420px]">
-          <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2">
-            <p className="text-xs text-slate-700">
+      {activeSubTab === 'ask' && (
+        <div className="dcm-glass-tile rounded-2xl flex flex-col overflow-hidden min-h-[420px]">
+          <div className="px-5 py-3.5 border-b border-white/10 bg-white/[0.04] flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs text-slate-300">
               {lang === 'ar' ? 'إجابات مخصصة حصراً لبيانات:' : 'Scoped strictly to:'}{' '}
-              <strong className="font-mono text-slate-900" dir="ltr">
+              <strong className="font-mono text-white" dir="ltr">
                 {selectedFamily} / {selectedModel}
               </strong>
             </p>
-            <span className="text-xs text-slate-500 tabular-nums">
-              {modelDocs.length} {t.docsLoaded} · {modelBomItems.length} BOM
+            <span className="text-xs text-slate-400 tabular-nums">
+              {modelDocs.length} {t.docsLoaded}
+              {isAdmin && ` · ${modelBomItems.length} BOM`}
             </span>
           </div>
 
           <div className="flex-1 p-5 space-y-4 overflow-y-auto max-h-[500px]">
             {chatMessages.length === 0 ? (
               <div className="py-10 text-center space-y-4">
-                <p className="text-sm text-slate-600">
+                <p className="text-sm text-slate-300">
                   {lang === 'ar'
-                    ? `اسأل أي سؤال فني عن ${selectedFamily} ${selectedModel} (توصيلات، أكواد قطع BOM، حساسات، أعطال).`
-                    : `Ask any technical question about ${selectedFamily} ${selectedModel} (wiring, BOM parts, sensors, faults).`}
+                    ? `اسأل أي سؤال فني محدد عن ${selectedFamily} ${selectedModel} (أرقام أطراف، توصيلات، حساسات، أو مواصفات).`
+                    : `Ask a focused technical question about ${selectedFamily} ${selectedModel} (terminals, wiring, sensors, or specs).`}
                 </p>
                 <div className="flex flex-wrap justify-center gap-2">
                   {[
                     lang === 'ar'
-                      ? `اعرض الـ Bill of Materials لموديل ${selectedModel}`
-                      : `List BOM parts for ${selectedModel}`,
+                      ? `ما هي أرقام أطراف الثرموستات لموديل ${selectedModel}؟`
+                      : `What are the thermostat terminal numbers for ${selectedModel}?`,
                     lang === 'ar'
                       ? `ما هي نقاط توصيل الـ Wiring لموديل ${selectedModel}؟`
                       : `What are the wiring terminals for ${selectedModel}?`,
@@ -1652,7 +2334,7 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
                       key={q}
                       type="button"
                       onClick={() => sendScopedQuestion(q)}
-                      className="px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-white hover:border-sky-300 text-xs text-slate-700"
+                      className="px-3.5 py-2 rounded-xl border border-white/15 bg-white/[0.06] hover:bg-emerald-500/15 hover:border-emerald-400/50 text-xs text-slate-200 hover:text-white transition-colors"
                     >
                       {q}
                     </button>
@@ -1666,12 +2348,12 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
                   className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
                 >
                   <div
-                    className={`rounded-xl px-4 py-3 max-w-[90%] text-sm ${
+                    className={`rounded-2xl px-4 py-3 max-w-[90%] text-sm ${
                       msg.role === 'user'
-                        ? 'bg-slate-900 text-white'
+                        ? 'bg-gradient-to-br from-[#1d4ed8] to-[#0f3d7a] border border-blue-400/30 text-white'
                         : msg.error
-                          ? 'bg-red-50 border border-red-200 text-red-900 w-full'
-                          : 'bg-slate-50 border border-slate-200 text-slate-900 w-full'
+                          ? 'bg-red-950/60 border border-red-400/35 text-red-100 w-full'
+                          : 'bg-white/[0.05] border border-white/10 text-slate-100 w-full'
                     }`}
                   >
                     {msg.role === 'user' ? (
@@ -1685,26 +2367,29 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
                             </ReactMarkdown>
                           </div>
                         ) : (
-                          <p className="text-xs text-slate-500">{t.thinkingText}</p>
+                          <p className="text-xs text-emerald-200/80 animate-pulse">{t.thinkingText}</p>
                         )}
-                        {msg.sources && msg.sources.length > 0 && (
-                          <div className="flex flex-wrap gap-1.5 pt-2 border-t border-slate-200">
-                            {msg.sources.map((s) => (
-                              <button
-                                key={s.id}
-                                type="button"
-                                onClick={() => {
-                                  const found = modelDocs.find((d) => d.id === s.id);
-                                  if (found) onSelectDoc(found);
-                                }}
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 bg-white text-[11px] text-slate-700 hover:border-sky-400"
-                              >
-                                <BookOpen className="w-3 h-3" />
-                                <span className="truncate max-w-[180px] dir-auto">{s.title}</span>
-                              </button>
-                            ))}
-                          </div>
-                        )}
+                        {msg.sources &&
+                          msg.sources.filter((s) => isAdmin || !s.id.startsWith('wb_')).length > 0 && (
+                            <div className="flex flex-wrap gap-1.5 pt-2 border-t border-white/10">
+                              {msg.sources
+                                .filter((s) => isAdmin || !s.id.startsWith('wb_'))
+                                .map((s) => (
+                                  <button
+                                    key={s.id}
+                                    type="button"
+                                    onClick={() => {
+                                      const found = modelDocs.find((d) => d.id === s.id);
+                                      if (found) onSelectDoc(found);
+                                    }}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-white/15 bg-white/[0.06] text-[11px] text-slate-200 hover:border-emerald-400/50 transition-colors"
+                                  >
+                                    <BookOpen className="w-3 h-3 text-emerald-300" />
+                                    <span className="truncate max-w-[180px] dir-auto">{s.title}</span>
+                                  </button>
+                                ))}
+                            </div>
+                          )}
                       </div>
                     )}
                   </div>
@@ -1713,25 +2398,52 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
             )}
           </div>
 
+          {voiceError && (
+            <p className="mx-3 mb-1 text-xs text-rose-200 bg-rose-950/70 border border-rose-400/35 rounded-xl px-3.5 py-1.5">
+              {voiceError}
+            </p>
+          )}
           <form
             onSubmit={(e) => {
               e.preventDefault();
+              setVoiceError('');
               sendScopedQuestion(chatInput);
             }}
-            className="p-3 border-t border-slate-200 bg-slate-50 flex items-center gap-2"
+            className="p-3 border-t border-white/10 bg-[#050b1c]/85 flex items-center gap-2"
           >
+            <VoiceMicButton
+              lang={lang}
+              voiceLang={voiceLang}
+              disabled={isStreaming}
+              onTranscript={(text) => {
+                setVoiceError('');
+                setChatInput(text);
+              }}
+              onError={(msg) => setVoiceError(msg)}
+            />
+            <button
+              type="button"
+              onClick={() => setVoiceLang((prev) => (prev === 'en' ? 'ar' : 'en'))}
+              title={lang === 'ar' ? 'تغيير لغة المايك' : 'Switch microphone language'}
+              className="h-9 px-2.5 rounded-xl border border-white/15 bg-white/[0.05] hover:bg-white/10 text-[11px] font-mono font-semibold text-slate-200 shrink-0 transition-colors cursor-pointer"
+            >
+              {voiceLang === 'ar' ? 'AR' : 'EN'}
+            </button>
             <input
               type="text"
               value={chatInput}
-              onChange={(e) => setChatInput(e.target.value)}
+              onChange={(e) => {
+                setChatInput(e.target.value);
+                if (voiceError) setVoiceError('');
+              }}
               placeholder={t.askPlaceholder}
-              className="flex-1 px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-sky-600 dir-auto"
+              className="flex-1 px-3.5 py-2.5 text-sm bg-white/[0.06] border border-white/15 rounded-xl text-white placeholder:text-slate-400 focus:outline-none focus:border-emerald-400 dir-auto"
             />
             {isStreaming ? (
               <button
                 type="button"
                 onClick={() => abortRef.current?.abort()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 text-white text-xs font-medium"
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-blue-700 text-white text-xs font-semibold hover:bg-blue-600"
               >
                 <Square className="w-3.5 h-3.5 fill-current" />
                 {t.stopBtn}
@@ -1740,7 +2452,7 @@ export const EquipmentBrowserView: React.FC<EquipmentBrowserViewProps> = ({
               <button
                 type="submit"
                 disabled={!chatInput.trim()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-sky-700 text-white text-xs font-medium hover:bg-sky-800 disabled:bg-slate-300"
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#059669] to-[#10b981] text-white text-xs font-semibold hover:brightness-110 disabled:opacity-40"
               >
                 <ArrowUp className="w-3.5 h-3.5" />
                 {t.sendBtn}

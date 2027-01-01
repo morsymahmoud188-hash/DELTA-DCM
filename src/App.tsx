@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
+import { motion } from 'framer-motion';
 import { Check, Share2 } from 'lucide-react';
 import {
   auth,
@@ -44,6 +45,7 @@ export default function App() {
   const [bomItems, setBomItems] = useState<BomItem[]>([]);
   const [loadingDb, setLoadingDb] = useState(true);
   const [loadError, setLoadError] = useState('');
+  const lastSyncAtRef = useRef(0);
 
   const [selectedDoc, setSelectedDoc] = useState<KbDoc | null>(null);
   const [pendingPrompt, setPendingPrompt] = useState('');
@@ -80,9 +82,12 @@ export default function App() {
     testFirestoreConnection();
   }, [authReady, isAdmin]);
 
-  const loadKnowledgeBase = useCallback(async () => {
-    setLoadingDb(true);
-    setLoadError('');
+  const loadKnowledgeBase = useCallback(async (options?: { silent?: boolean }) => {
+    const silent = Boolean(options?.silent);
+    if (!silent) {
+      setLoadingDb(true);
+      setLoadError('');
+    }
     try {
       let activeDocs: KbDoc[] = [];
       let activeBom: BomItem[] = [];
@@ -98,6 +103,7 @@ export default function App() {
       }
       setDocs(activeDocs);
       setBomItems(activeBom);
+      lastSyncAtRef.current = Date.now();
       if (isAdmin) {
         try {
           const allDocs = await listAllKbDocsForAdmin();
@@ -111,19 +117,39 @@ export default function App() {
       }
     } catch (err) {
       console.error('Failed loading knowledge base:', err);
-      setLoadError(
-        lang === 'ar'
-          ? 'تعذّر تحميل بيانات قاعدة المعرفة حالياً.'
-          : 'Unable to load knowledge base records right now.',
-      );
+      if (!silent) {
+        setLoadError(
+          lang === 'ar'
+            ? 'تعذّر تحميل بيانات قاعدة المعرفة حالياً.'
+            : 'Unable to load knowledge base records right now.',
+        );
+      }
     } finally {
-      setLoadingDb(false);
+      if (!silent) {
+        setLoadingDb(false);
+      }
     }
   }, [isAdmin, lang]);
 
   useEffect(() => {
     if (!authReady) return;
     loadKnowledgeBase();
+  }, [authReady, loadKnowledgeBase]);
+
+  // Silently re-sync latest published data whenever a visitor returns to this tab (throttled to 30s)
+  useEffect(() => {
+    if (!authReady) return;
+    const maybeSync = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (Date.now() - lastSyncAtRef.current < 30_000) return;
+      loadKnowledgeBase({ silent: true });
+    };
+    window.addEventListener('focus', maybeSync);
+    document.addEventListener('visibilitychange', maybeSync);
+    return () => {
+      window.removeEventListener('focus', maybeSync);
+      document.removeEventListener('visibilitychange', maybeSync);
+    };
   }, [authReady, loadKnowledgeBase]);
 
   const handleShareLink = async () => {
@@ -170,51 +196,71 @@ export default function App() {
 
   return (
     <ErrorBoundary>
-      <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
-        {/* Strict 3-Zone Top Bar */}
-        <header className="sticky top-0 z-40 h-16 bg-white/95 backdrop-blur-sm border-b border-slate-200">
-          <div className="max-w-6xl h-full mx-auto px-3 sm:px-6 flex items-center justify-between gap-3 md:gap-8">
-            {/* Zone 1: Official Delta DCM Brand Logo */}
+      <div className="min-h-screen flex flex-col dcm-page-canvas text-slate-100 dcm-dark">
+        {/* Strict 3-Zone Dark Frosted Obsidian Header */}
+        <header className="sticky top-0 z-40 bg-[#050b1c]/82 backdrop-blur-xl border-b border-white/10 shadow-[0_12px_36px_-18px_rgba(0,0,0,0.85)]">
+          <div className="h-[2px] w-full bg-gradient-to-r from-[#2563eb] via-[#10b981] to-[#2563eb]" />
+          <div className="h-16 max-w-6xl mx-auto px-3 sm:px-6 flex items-center justify-between gap-3 md:gap-8">
+            {/* Zone 1: Crisp Official Delta DCM Brand Logo */}
             <button
               type="button"
               onClick={() => setView('equipment')}
-              className="flex items-center shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1b2b6e]/40 rounded"
+              className="flex items-center shrink-0 bg-white/95 hover:bg-white rounded-xl px-2.5 py-1 shadow-[0_4px_18px_-4px_rgba(16,185,129,0.28)] transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
               aria-label={t.appFullTitle}
             >
               <img
                 src="/assets/aistudio/DCM_Logo-00_85d067ad.png"
                 alt="Delta DCM Logo"
                 referrerPolicy="no-referrer"
-                className="h-8 sm:h-9 w-auto object-contain"
+                className="h-7 sm:h-8 w-auto object-contain"
               />
             </button>
 
-            {/* Zone 2: Clean Single-Line Nav Links */}
-            <nav className="flex items-center gap-4 sm:gap-7">
-              {navItems.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setView(item.id)}
-                  className={`text-xs sm:text-sm font-medium py-1 whitespace-nowrap shrink-0 transition-colors border-b-2 ${
-                    view === item.id
-                      ? 'text-[#1b2b6e] border-[#1e6b34]'
-                      : 'text-slate-600 border-transparent hover:text-[#1b2b6e]'
-                  }`}
-                >
-                  {item.label}
-                </button>
-              ))}
+            {/* Zone 2: Clean Single-Line Nav Links with Sliding Active Bar */}
+            <nav className="flex items-center gap-4 sm:gap-8">
+              {navItems.map((item) => {
+                const active = view === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setView(item.id)}
+                    className={`relative text-xs sm:text-sm font-semibold py-2 whitespace-nowrap shrink-0 transition-colors ${
+                      active ? 'text-white' : 'text-slate-400 hover:text-slate-100'
+                    }`}
+                  >
+                    {item.label}
+                    {active && (
+                      <motion.span
+                        layoutId="dcm-nav-underline"
+                        transition={{ type: 'spring', stiffness: 460, damping: 34 }}
+                        className="absolute bottom-0 inset-x-0 h-[2px] rounded-full bg-gradient-to-r from-emerald-400 to-sky-400"
+                      />
+                    )}
+                  </button>
+                );
+              })}
             </nav>
 
-            {/* Zone 3: Single Primary Action */}
-            <div className="shrink-0">
+            {/* Zone 3: Language Switch + Primary Action */}
+            <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
+                onClick={() => setLang((prev) => (prev === 'ar' ? 'en' : 'ar'))}
+                title={lang === 'ar' ? 'Switch to English' : 'التبديل للعربية'}
+                aria-label={lang === 'ar' ? 'Switch to English' : 'التبديل للعربية'}
+                className="inline-flex items-center justify-center px-2.5 sm:px-3 py-2 rounded-xl border border-white/15 bg-white/[0.06] hover:bg-white/[0.12] text-slate-100 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {lang === 'ar' ? 'EN' : 'عربي'}
+              </button>
+
+              <motion.button
+                type="button"
+                whileTap={{ scale: 0.96 }}
                 onClick={handleShareLink}
                 title={t.shareBtn}
                 aria-label={t.shareBtn}
-                className="inline-flex items-center gap-2 px-2.5 sm:px-4 py-2 rounded-lg bg-[#1b2b6e] text-white text-xs font-medium hover:bg-[#142052] transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-2 px-3 sm:px-4 py-2 rounded-xl bg-gradient-to-r from-[#10b981] to-[#059669] text-[#03130d] text-xs font-bold hover:brightness-110 shadow-[0_8px_24px_-8px_rgba(16,185,129,0.65)] transition-all whitespace-nowrap shrink-0 cursor-pointer"
               >
                 {copiedLink ? (
                   <>
@@ -227,13 +273,13 @@ export default function App() {
                     <span className="hidden sm:inline">{t.shareBtn}</span>
                   </>
                 )}
-              </button>
+              </motion.button>
             </div>
           </div>
         </header>
 
         {loadError && (
-          <div className="bg-red-50 border-b border-red-200 px-4 py-2 text-center text-xs text-red-800">
+          <div className="bg-red-950/75 border-b border-red-400/30 px-4 py-2 text-center text-xs text-red-100">
             {loadError}
           </div>
         )}
@@ -268,30 +314,32 @@ export default function App() {
           )}
 
           {view === 'admin' && (
-            <AdminUploadStudio
-              lang={lang}
-              user={user}
-              authReady={authReady}
-              isAdmin={isAdmin}
-              adminDocs={adminDocs}
-              preset={uploadPreset}
-              onConsumePreset={() => setUploadPreset(null)}
-              onRefresh={loadKnowledgeBase}
-              onSelectDoc={setSelectedDoc}
-            />
+            <div className="bg-slate-50 text-slate-900 min-h-[calc(100vh-4rem)]">
+              <AdminUploadStudio
+                lang={lang}
+                user={user}
+                authReady={authReady}
+                isAdmin={isAdmin}
+                adminDocs={adminDocs}
+                preset={uploadPreset}
+                onConsumePreset={() => setUploadPreset(null)}
+                onRefresh={loadKnowledgeBase}
+                onSelectDoc={setSelectedDoc}
+              />
+            </div>
           )}
         </main>
 
-        {/* Quiet Footer */}
+        {/* Quiet Dark Obsidian Footer */}
         {view !== 'support' && (
-          <footer className="border-t border-slate-200 bg-white py-5">
-            <div className="max-w-6xl mx-auto px-4 sm:px-6 text-xs text-slate-500 flex flex-wrap items-center justify-between gap-3">
+          <footer className="border-t border-white/10 bg-[#050b1c]/90 backdrop-blur-md py-6">
+            <div className="max-w-6xl mx-auto px-4 sm:px-6 text-xs text-slate-400 flex flex-wrap items-center justify-between gap-3">
               <span>{t.footerText}</span>
-              <div className="flex items-center gap-4">
+              <div className="flex items-center gap-5">
                 <button
                   type="button"
                   onClick={() => setView('admin')}
-                  className="text-slate-400 hover:text-[#1b2b6e] transition-colors"
+                  className="text-slate-400 hover:text-emerald-300 transition-colors"
                 >
                   {isAdmin
                     ? t.navAdmin
@@ -302,7 +350,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setLang((prev) => (prev === 'ar' ? 'en' : 'ar'))}
-                  className="text-slate-600 hover:text-slate-900 font-medium"
+                  className="text-slate-200 hover:text-emerald-300 font-semibold transition-colors"
                 >
                   {lang === 'ar' ? 'Switch to English' : 'التبديل للعربية'}
                 </button>

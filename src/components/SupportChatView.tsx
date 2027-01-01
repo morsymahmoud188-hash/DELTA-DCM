@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { motion } from 'framer-motion';
 import {
   ArrowUp,
   BookOpen,
@@ -20,6 +21,13 @@ import {
   type UiLang,
 } from '../types';
 import { ASSETS, formatCategory, getCopy } from '../lib/i18n';
+import {
+  getAllElectricalSpecVirtualDocs,
+  getAllWorkbookBomVirtualDocs,
+  getBuiltInAhuWiringDocs,
+  getGeneralReferenceVirtualDoc,
+} from '../lib/excelCatalog';
+import { VoiceMicButton } from './VoiceMicButton';
 
 interface SupportChatViewProps {
   lang: UiLang;
@@ -66,9 +74,15 @@ export const SupportChatView: React.FC<SupportChatViewProps> = ({
   const [isStreaming, setIsStreaming] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [heroImgError, setHeroImgError] = useState(false);
+  const [voiceLang, setVoiceLang] = useState<UiLang>(lang);
+  const [voiceError, setVoiceError] = useState('');
   const abortRef = useRef<AbortController | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    setVoiceLang(lang);
+  }, [lang]);
 
   useEffect(() => {
     try {
@@ -120,7 +134,14 @@ export const SupportChatView: React.FC<SupportChatViewProps> = ({
     abortRef.current = controller;
 
     try {
-      const compactDocs = docs.map((d) => ({
+      const aiDocs = [
+        ...docs,
+        ...getBuiltInAhuWiringDocs(),
+        getGeneralReferenceVirtualDoc(),
+        ...getAllElectricalSpecVirtualDocs(),
+        ...getAllWorkbookBomVirtualDocs(),
+      ];
+      const compactDocs = aiDocs.map((d) => ({
         id: d.id,
         title: d.title,
         category: d.category,
@@ -128,7 +149,7 @@ export const SupportChatView: React.FC<SupportChatViewProps> = ({
         modelCode: d.modelCode,
         variation: d.variation || '',
         summary: d.summary,
-        sourceFileName: d.sourceFileName,
+        sourceFileName: d.createdBy === 'workbook' ? 'Technical Specification' : d.sourceFileName,
         tags: d.tags,
         extractedText: d.extractedText,
       }));
@@ -283,30 +304,41 @@ export const SupportChatView: React.FC<SupportChatViewProps> = ({
   return (
     <div className="flex flex-col min-h-[calc(100vh-64px)]">
       {/* Workspace Toolbar: Scope Filter + Counts + Language */}
-      <div className="border-b border-slate-200 bg-white">
+      <div className="border-b border-white/10 bg-[#050b1c]/80 backdrop-blur-xl">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto max-w-full">
-            {(['All', ...KB_CATEGORIES, ...(docs.some((d) => d.category === 'General') ? (['General'] as const) : [])] as const).map((cat) => (
+          <div className="flex items-center gap-1 p-1 bg-white/[0.05] border border-white/10 rounded-xl overflow-x-auto max-w-full">
+            {(['All', ...KB_CATEGORIES, ...(isAdmin && docs.some((d) => d.category === 'General') ? (['General'] as const) : [])] as const).map((cat) => (
               <button
                 key={cat}
                 type="button"
                 onClick={() => setScope(cat)}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                className={`relative px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
                   scope === cat
-                    ? 'bg-white text-slate-900 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'text-white'
+                    : 'text-slate-300/80 hover:text-white'
                 }`}
               >
-                {formatCategory(cat, lang)}
+                {scope === cat && (
+                  <motion.span
+                    layoutId="dcm-chat-scope-pill"
+                    transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                    className="absolute inset-0 rounded-lg bg-gradient-to-r from-[#1d4ed8] to-[#059669] shadow-[0_6px_18px_-6px_rgba(16,185,129,0.55)]"
+                  />
+                )}
+                <span className="relative z-10">{formatCategory(cat, lang)}</span>
               </button>
             ))}
           </div>
 
-          <div className="flex items-center gap-4 text-xs text-slate-500 shrink-0">
+          <div className="flex items-center gap-4 text-xs text-slate-300/80 shrink-0">
             <span className="tabular-nums whitespace-nowrap">
-              <strong className="text-slate-800 font-semibold">{docs.length}</strong> {t.docsLoaded}
-              <span aria-hidden="true" className="mx-1.5">·</span>
-              <strong className="text-slate-800 font-semibold">{bomItems.length}</strong> {t.partsLoaded}
+              <strong className="text-white font-semibold">{docs.length}</strong> {t.docsLoaded}
+              {isAdmin && (
+                <>
+                  <span aria-hidden="true" className="mx-1.5 text-slate-500">·</span>
+                  <strong className="text-emerald-300 font-semibold">{bomItems.length}</strong> {t.partsLoaded}
+                </>
+              )}
             </span>
             {messages.length > 0 && (
               <button
@@ -315,7 +347,7 @@ export const SupportChatView: React.FC<SupportChatViewProps> = ({
                   abortRef.current?.abort();
                   setMessages([]);
                 }}
-                className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-300 hover:text-white whitespace-nowrap transition-colors"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
                 {t.clearChat}
@@ -325,7 +357,7 @@ export const SupportChatView: React.FC<SupportChatViewProps> = ({
               <button
                 type="button"
                 onClick={onGoToUpload}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-sky-700 text-white text-xs font-medium hover:bg-sky-800 transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-500 transition-colors whitespace-nowrap shrink-0"
               >
                 <Upload className="w-3.5 h-3.5" />
                 {t.navAdmin}
@@ -334,7 +366,7 @@ export const SupportChatView: React.FC<SupportChatViewProps> = ({
             <button
               type="button"
               onClick={onToggleLang}
-              className="px-2.5 py-1.5 rounded-md border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+              className="px-2.5 py-1.5 rounded-lg border border-white/15 bg-white/[0.05] text-xs font-medium text-slate-200 hover:bg-white/10 hover:text-white transition-colors whitespace-nowrap shrink-0"
             >
               {lang === 'ar' ? 'English' : 'عربي'}
             </button>
@@ -343,138 +375,213 @@ export const SupportChatView: React.FC<SupportChatViewProps> = ({
       </div>
 
       {/* Main Content Area */}
-      <div className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 flex flex-col">
+      <div className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-7 flex flex-col">
         {showWelcome ? (
-          <div className="space-y-8 flex-1 flex flex-col justify-center">
-            {/* Architectural Split Hero */}
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch bg-white border border-slate-200 rounded-xl overflow-hidden">
-              <div className="lg:col-span-7 p-6 sm:p-8 flex flex-col justify-between gap-6">
-                <div>
-                  <p className="text-xs font-medium text-sky-700 mb-3">
-                    {t.appFullTitle}
-                  </p>
-                  <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight leading-tight mb-3 [text-wrap:balance]">
-                    {t.heroHeading}
-                  </h1>
-                  <p className="text-sm sm:text-[15px] text-slate-600 leading-relaxed max-w-2xl">
-                    {t.heroSub}
-                  </p>
-                </div>
-
-                {/* Empty KB callout or starter questions */}
-                {!loadingDb && docs.length === 0 ? (
-                  <div className="bg-slate-50 border border-slate-200 rounded-lg p-5">
-                    <h2 className="text-sm font-semibold text-slate-900 mb-1.5">
-                      {t.emptyDbTitle}
-                    </h2>
-                    <p className="text-xs sm:text-sm text-slate-600 leading-relaxed mb-4">
-                      {isAdmin
-                        ? t.emptyDbDesc
-                        : lang === 'ar'
-                          ? 'لم تُنشر ملفات فنية بعد في قاعدة البيانات. فور رفعها ستظهر هنا ويمكنك السؤال عنها مباشرة.'
-                          : 'No technical documents have been published yet. Once uploaded by the administrator, you can ask questions right here.'}
-                    </p>
-                    {isAdmin && (
-                      <button
-                        type="button"
-                        onClick={onGoToUpload}
-                        className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-medium hover:bg-slate-800 transition-colors whitespace-nowrap"
-                      >
-                        <Upload className="w-3.5 h-3.5" />
-                        {t.goToUpload}
-                      </button>
-                    )}
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    {t.starterQuestions.map((q) => (
-                      <button
-                        key={q}
-                        type="button"
-                        onClick={() => sendQuestion(q)}
-                        className="text-start p-3 rounded-lg border border-slate-200 bg-slate-50/60 hover:bg-white hover:border-sky-300 text-xs sm:text-[13px] text-slate-700 hover:text-slate-900 transition-colors leading-snug"
-                      >
-                        {q}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              <div className="lg:col-span-5 relative min-h-[220px] lg:min-h-full bg-slate-900 overflow-hidden">
-                {!heroImgError ? (
+          <div className="space-y-6 flex-1 flex flex-col justify-center">
+            {/* Flagship Atmospheric Welcome Showcase */}
+            <motion.div
+              initial={{ opacity: 0, y: 20 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.55, ease: [0.16, 1, 0.3, 1] }}
+              className="relative rounded-3xl overflow-hidden shadow-[0_32px_80px_-28px_rgba(0,0,0,0.85)] border border-white/15"
+            >
+              <div className="relative grid grid-cols-1 lg:grid-cols-12 items-stretch min-h-[360px] bg-[#040a1a]">
+                {!heroImgError && (
                   <>
                     <img
                       src={ASSETS.heroHvac}
                       alt="Delta DCM chiller plant room and building automation control panel"
                       referrerPolicy="no-referrer"
                       onError={() => setHeroImgError(true)}
-                      className="w-full h-full object-cover lg:absolute lg:inset-0"
+                      className="dcm-kenburns w-full h-full object-cover absolute inset-0 opacity-45"
                     />
-                    <div className="absolute inset-0 bg-gradient-to-t from-slate-950/75 via-slate-950/15 to-transparent" />
+                    <div className="absolute inset-0 bg-gradient-to-br from-[#040919]/92 via-[#09183e]/72 to-[#052e20]/62" />
+                    <div
+                      className="absolute inset-0 opacity-20 pointer-events-none"
+                      style={{
+                        backgroundImage:
+                          'linear-gradient(to right, rgba(255,255,255,0.06) 1px, transparent 1px), linear-gradient(to bottom, rgba(255,255,255,0.06) 1px, transparent 1px)',
+                        backgroundSize: '42px 42px',
+                      }}
+                    />
                   </>
-                ) : (
-                  <div className="w-full h-full bg-gradient-to-br from-slate-800 to-slate-950 flex items-center justify-center p-8 text-slate-300 text-sm">
-                    Delta DCM HVAC & BMS
-                  </div>
                 )}
-                <div className="absolute bottom-4 inset-x-4 text-white">
-                  <p className="text-xs text-slate-200">
-                    SCX · CHX · CHW · UW · UX · Fan Coil · AHU · UCEH
-                  </p>
-                </div>
-              </div>
-            </div>
 
-            {/* Domain Quick Strip */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="bg-white border border-slate-200 rounded-xl overflow-hidden flex items-stretch">
-                <div className="w-28 sm:w-36 shrink-0 bg-slate-100 relative overflow-hidden">
-                  <img
-                    src={ASSETS.scxPanel}
-                    alt="SCX 3006 and 4006 wiring control cabinet"
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover"
-                  />
+                <div className="relative z-10 lg:col-span-7 p-7 sm:p-11 flex flex-col justify-between gap-7">
+                  <div>
+                    <p className="text-xs font-bold text-emerald-300 mb-3 tracking-wide uppercase">
+                      {t.appFullTitle}
+                    </p>
+                    <h1 className="text-3xl sm:text-5xl font-extrabold text-white tracking-tight leading-[1.12] mb-4 [text-wrap:balance]">
+                      {t.heroHeading}
+                    </h1>
+                    <p className="text-sm sm:text-base text-slate-200/90 leading-relaxed max-w-xl">
+                      {lang === 'ar'
+                        ? 'اسأل سؤال محدد وهتوصلك الإجابة المباشرة على قد سؤالك فوراً — أرقام أطراف، توصيلات، مكونات، أو مواصفات.'
+                        : 'Ask a focused technical question and get a concise, exact answer — terminal numbers, wiring points, or specs.'}
+                    </p>
+                  </div>
+
+                  {!loadingDb && docs.length === 0 ? (
+                    <div className="bg-white/[0.08] backdrop-blur-md border border-white/15 rounded-2xl p-5">
+                      <h2 className="text-sm font-semibold text-white mb-1.5">
+                        {t.emptyDbTitle}
+                      </h2>
+                      <p className="text-xs sm:text-sm text-slate-200 leading-relaxed mb-4">
+                        {isAdmin
+                          ? t.emptyDbDesc
+                          : lang === 'ar'
+                            ? 'لم تُنشر ملفات فنية بعد في قاعدة البيانات. فور رفعها ستظهر هنا ويمكنك السؤال عنها مباشرة.'
+                            : 'No technical documents have been published yet. Once uploaded by the administrator, you can ask questions right here.'}
+                      </p>
+                      {isAdmin && (
+                        <button
+                          type="button"
+                          onClick={onGoToUpload}
+                          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-500 transition-colors whitespace-nowrap"
+                        >
+                          <Upload className="w-3.5 h-3.5" />
+                          {t.goToUpload}
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="space-y-4">
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <VoiceMicButton
+                          lang={lang}
+                          voiceLang={voiceLang}
+                          variant="hero"
+                          label={t.voiceAskBtn}
+                          onTranscript={(text, isFinal) => {
+                            setVoiceError('');
+                            setInput(text);
+                            if (isFinal && text.trim().length > 2) {
+                              void sendQuestion(text);
+                            }
+                          }}
+                          onError={(msg) => setVoiceError(msg)}
+                        />
+                        <div className="inline-flex items-center p-1 rounded-xl bg-white/[0.08] border border-white/15 text-[11px] font-semibold">
+                          <button
+                            type="button"
+                            onClick={() => setVoiceLang('en')}
+                            className={`px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer ${
+                              voiceLang === 'en' ? 'bg-emerald-500 text-white' : 'text-slate-300 hover:text-white'
+                            }`}
+                          >
+                            EN
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setVoiceLang('ar')}
+                            className={`px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer ${
+                              voiceLang === 'ar' ? 'bg-emerald-500 text-white' : 'text-slate-300 hover:text-white'
+                            }`}
+                          >
+                            عربي
+                          </button>
+                        </div>
+                      </div>
+                      {voiceError && (
+                        <p className="text-xs text-rose-200 bg-rose-950/60 border border-rose-400/35 rounded-xl px-3.5 py-2 max-w-md">
+                          {voiceError}
+                        </p>
+                      )}
+                      <div className="text-xs text-emerald-200/85 font-mono font-medium tracking-wider" dir="ltr">
+                        SCX · CHX · CHW · UW · UX · Fan Coil · AHU · UCEH
+                      </div>
+                    </div>
+                  )}
                 </div>
-                <div className="p-4 flex flex-col justify-center">
-                  <p className="text-xs text-slate-500 mb-1">
-                    {lang === 'ar' ? 'SCX · CHX · CHW · UCEH' : 'SCX · CHX · CHW · UCEH'}
+
+                {/* Right Zone: Interactive Starter Questions Glass Panel */}
+                {(!loadingDb && docs.length > 0) || loadingDb ? (
+                  <div className="relative z-10 lg:col-span-5 p-6 sm:p-8 flex flex-col justify-center gap-2.5 bg-[#040a1a]/55 backdrop-blur-xl border-t lg:border-t-0 lg:border-s border-white/10">
+                    <p className="text-xs font-semibold text-emerald-300/90 mb-1">
+                      {lang === 'ar' ? 'أسئلة سريعة للتجربة' : 'Quick Questions'}
+                    </p>
+                    {t.starterQuestions.map((q, idx) => (
+                      <motion.button
+                        key={q}
+                        type="button"
+                        initial={{ opacity: 0, x: lang === 'ar' ? -14 : 14 }}
+                        animate={{ opacity: 1, x: 0 }}
+                        transition={{ duration: 0.4, delay: 0.14 + idx * 0.06, ease: [0.16, 1, 0.3, 1] }}
+                        whileHover={{ x: lang === 'ar' ? -4 : 4 }}
+                        whileTap={{ scale: 0.985 }}
+                        onClick={() => sendQuestion(q)}
+                        className="text-start p-3.5 rounded-xl border border-white/15 bg-white/[0.06] hover:bg-emerald-500/15 hover:border-emerald-400/50 text-xs sm:text-[13px] font-medium text-slate-100 hover:text-white transition-colors leading-snug shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
+                      >
+                        {q}
+                      </motion.button>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            </motion.div>
+
+            {/* Domain Quick Strip — Dark Glass Photography Cards */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+              <motion.div
+                initial={{ opacity: 0, y: 18 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.5, delay: 0.18, ease: [0.16, 1, 0.3, 1] }}
+                className="dcm-glass-tile dcm-card rounded-2xl overflow-hidden flex items-stretch group"
+              >
+                <div className="w-32 sm:w-40 shrink-0 bg-[#050b1c] relative overflow-hidden">
+                  <img
+                    src={ASSETS.famUx}
+                    alt="BMS control panel wiring terminals"
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-110"
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-l from-[#0a132c]/60 to-transparent" />
+                </div>
+                <div className="p-5 flex flex-col justify-center">
+                  <p className="text-[11px] font-mono text-emerald-300 mb-1" dir="ltr">
+                    SCX · CHX · CHW · UCEH
                   </p>
-                  <h3 className="text-sm font-semibold text-slate-900 mb-1">
+                  <h3 className="text-sm sm:text-[15px] font-bold text-white mb-1">
                     {lang === 'ar' ? 'Wiring Diagrams ومخططات التحكم' : 'Wiring Diagrams & Controls'}
                   </h3>
-                  <p className="text-xs text-slate-600 leading-relaxed">
+                  <p className="text-xs text-slate-300/85 leading-relaxed">
                     {lang === 'ar'
                       ? 'اسأل عن أرقام الأطراف، مخارج DI/DO/AI/AO، الحساسات، والريليهات لأي موديل.'
                       : 'Query terminal blocks, DI/DO/AI/AO schedules, sensors, and relays by model.'}
                   </p>
                 </div>
-              </div>
+              </motion.div>
 
-              <div className="bg-white border border-slate-200 rounded-xl overflow-hidden flex items-stretch">
-                <div className="w-28 sm:w-36 shrink-0 bg-slate-100 relative overflow-hidden">
+              <motion.div
+                initial={{ opacity: 0, y: 18 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.5, delay: 0.26, ease: [0.16, 1, 0.3, 1] }}
+                className="dcm-glass-tile dcm-card rounded-2xl overflow-hidden flex items-stretch group"
+              >
+                <div className="w-32 sm:w-40 shrink-0 bg-[#050b1c] relative overflow-hidden">
                   <img
-                    src={ASSETS.chillerDiagram}
-                    alt="UW, UX, Fan Coil Units, and Air Handling Units schematic"
+                    src={ASSETS.famChw}
+                    alt="Chilled water pump skid and industrial HVAC equipment"
                     referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover"
+                    className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-110"
                   />
+                  <div className="absolute inset-0 bg-gradient-to-l from-[#0a132c]/60 to-transparent" />
                 </div>
-                <div className="p-4 flex flex-col justify-center">
-                  <p className="text-xs text-slate-500 mb-1">
-                    {lang === 'ar' ? 'UW · UX · Fan Coil · AHU' : 'UW · UX · Fan Coil · AHU'}
+                <div className="p-5 flex flex-col justify-center">
+                  <p className="text-[11px] font-mono text-sky-300 mb-1" dir="ltr">
+                    UW · UX · Fan Coil · AHU
                   </p>
-                  <h3 className="text-sm font-semibold text-slate-900 mb-1">
-                    {lang === 'ar' ? 'جداول Bill of Materials لكل موديل' : 'Per-Model Bill of Materials'}
+                  <h3 className="text-sm sm:text-[15px] font-bold text-white mb-1">
+                    {lang === 'ar' ? 'إجابات دقيقة ومواصفات فنية فورية' : 'Exact Specs & Component Lookup'}
                   </h3>
-                  <p className="text-xs text-slate-600 leading-relaxed">
+                  <p className="text-xs text-slate-300/85 leading-relaxed">
                     {lang === 'ar'
-                      ? 'استخرج أكواد القطع والكميات والمواصفات مباشرة من ملفات الموديل المرفوعة.'
-                      : 'Look up part numbers, quantities, and ratings straight from each model BOM.'}
+                      ? 'اسأل عن أي قطعة أو قاطع أو كابل أو طرف توصيل وتوصلك الإجابة المباشرة فوراً.'
+                      : 'Ask about any part, breaker, cable size, or terminal and get a direct answer instantly.'}
                   </p>
                 </div>
-              </div>
+              </motion.div>
             </div>
           </div>
         ) : (
@@ -483,17 +590,20 @@ export const SupportChatView: React.FC<SupportChatViewProps> = ({
             {messages.map((msg) => {
               const isUser = msg.role === 'user';
               return (
-                <div
+                <motion.div
                   key={msg.id}
+                  initial={{ opacity: 0, y: 12 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.32, ease: [0.16, 1, 0.3, 1] }}
                   className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}
                 >
                   <div
-                    className={`rounded-xl px-4 py-3.5 max-w-[92%] sm:max-w-[85%] ${
+                    className={`rounded-2xl px-4 py-3.5 max-w-[92%] sm:max-w-[85%] ${
                       isUser
-                        ? 'bg-slate-900 text-white'
+                        ? 'bg-gradient-to-br from-[#1d4ed8] to-[#0f3d7a] border border-blue-400/30 text-white shadow-[0_14px_32px_-16px_rgba(37,99,235,0.65)]'
                         : msg.error
-                          ? 'bg-red-50 border border-red-200 text-red-900 w-full'
-                          : 'bg-white border border-slate-200 text-slate-900 w-full'
+                          ? 'bg-red-950/60 border border-red-400/35 text-red-100 w-full backdrop-blur-md'
+                          : 'dcm-glass-tile text-slate-100 w-full'
                     }`}
                   >
                     {isUser ? (
@@ -502,17 +612,17 @@ export const SupportChatView: React.FC<SupportChatViewProps> = ({
                       </p>
                     ) : (
                       <div className="space-y-3">
-                        <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
-                          <span className="font-semibold text-slate-800">{t.appFullTitle}</span>
+                        <div className="flex items-center justify-between gap-2 text-xs text-slate-400">
+                          <span className="font-semibold text-emerald-300">{t.appFullTitle}</span>
                           {msg.content && !msg.error && (
                             <button
                               type="button"
                               onClick={() => handleCopy(msg.id, msg.content)}
-                              className="inline-flex items-center gap-1 text-xs text-slate-500 hover:text-slate-900 whitespace-nowrap"
+                              className="inline-flex items-center gap-1 text-xs text-slate-300/80 hover:text-white whitespace-nowrap transition-colors"
                             >
                               {copiedId === msg.id ? (
                                 <>
-                                  <Check className="w-3.5 h-3.5 text-emerald-600" />
+                                  <Check className="w-3.5 h-3.5 text-emerald-400" />
                                   {t.copiedAnswer}
                                 </>
                               ) : (
@@ -532,36 +642,40 @@ export const SupportChatView: React.FC<SupportChatViewProps> = ({
                             </ReactMarkdown>
                           </div>
                         ) : (
-                          <p className="text-sm text-slate-500">{t.thinkingText}</p>
+                          <p className="text-sm text-emerald-200/80 animate-pulse">{t.thinkingText}</p>
                         )}
 
-                        {msg.sources && msg.sources.length > 0 && !msg.error && (
-                          <div className="pt-3 border-t border-slate-100">
-                            <p className="text-xs text-slate-500 mb-2">{t.sourcesLabel}</p>
-                            <div className="flex flex-wrap gap-2">
-                              {msg.sources.map((src) => (
-                                <button
-                                  key={src.id}
-                                  type="button"
-                                  onClick={() => onSelectDocById(src.id)}
-                                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-slate-200 bg-slate-50 hover:bg-sky-50 hover:border-sky-300 text-xs text-slate-700 hover:text-sky-900 transition-colors"
-                                >
-                                  <BookOpen className="w-3 h-3 shrink-0" />
-                                  <span className="truncate max-w-[200px] dir-auto">{src.title}</span>
-                                  {src.modelCode && (
-                                    <span className="font-mono text-[11px] text-slate-500" dir="ltr">
-                                      ({src.modelCode})
-                                    </span>
-                                  )}
-                                </button>
-                              ))}
+                        {msg.sources &&
+                          msg.sources.filter((s) => isAdmin || !s.id.startsWith('wb_')).length > 0 &&
+                          !msg.error && (
+                            <div className="pt-3 border-t border-white/10">
+                              <p className="text-xs text-slate-400 mb-2">{t.sourcesLabel}</p>
+                              <div className="flex flex-wrap gap-2">
+                                {msg.sources
+                                  .filter((s) => isAdmin || !s.id.startsWith('wb_'))
+                                  .map((src) => (
+                                    <button
+                                      key={src.id}
+                                      type="button"
+                                      onClick={() => onSelectDocById(src.id)}
+                                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-white/15 bg-white/[0.06] hover:bg-emerald-500/15 hover:border-emerald-400/50 text-xs text-slate-200 hover:text-white transition-colors"
+                                    >
+                                      <BookOpen className="w-3 h-3 text-emerald-300 shrink-0" />
+                                      <span className="truncate max-w-[200px] dir-auto">{src.title}</span>
+                                      {src.modelCode && (
+                                        <span className="font-mono text-[11px] text-emerald-300/90" dir="ltr">
+                                          ({src.modelCode})
+                                        </span>
+                                      )}
+                                    </button>
+                                  ))}
+                              </div>
                             </div>
-                          </div>
-                        )}
+                          )}
                       </div>
                     )}
                   </div>
-                </div>
+                </motion.div>
               );
             })}
             <div ref={bottomRef} />
@@ -570,29 +684,59 @@ export const SupportChatView: React.FC<SupportChatViewProps> = ({
       </div>
 
       {/* Persistent Bottom Composer */}
-      <div className="sticky bottom-0 border-t border-slate-200 bg-white/95 backdrop-blur-sm">
-        <div className="max-w-4xl mx-auto px-4 sm:px-6 py-3">
+      <div className="sticky bottom-0 border-t border-white/10 bg-[#050b1c]/90 backdrop-blur-xl">
+        <div className="max-w-4xl mx-auto px-4 sm:px-6 py-3 space-y-2">
+          {voiceError && !showWelcome && (
+            <p className="text-xs text-rose-200 bg-rose-950/60 border border-rose-400/35 rounded-xl px-3.5 py-1.5">
+              {voiceError}
+            </p>
+          )}
           <form
             onSubmit={(e) => {
               e.preventDefault();
+              setVoiceError('');
               sendQuestion(input);
             }}
-            className="flex items-end gap-2 bg-slate-50 border border-slate-300 focus-within:border-sky-600 focus-within:ring-2 focus-within:ring-sky-600/15 rounded-xl p-2 transition-all"
+            className="flex items-end gap-2 bg-white/[0.06] border border-white/15 focus-within:border-emerald-400/70 focus-within:ring-2 focus-within:ring-emerald-400/20 rounded-2xl p-2 transition-all shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
           >
+            <VoiceMicButton
+              lang={lang}
+              voiceLang={voiceLang}
+              disabled={isStreaming}
+              onTranscript={(text, isFinal) => {
+                setVoiceError('');
+                setInput(text);
+                if (isFinal && text.trim().length > 2) {
+                  textareaRef.current?.focus();
+                }
+              }}
+              onError={(msg) => setVoiceError(msg)}
+            />
+            <button
+              type="button"
+              onClick={() => setVoiceLang((prev) => (prev === 'en' ? 'ar' : 'en'))}
+              title={lang === 'ar' ? 'تغيير لغة المايك' : 'Switch microphone language'}
+              className="h-9 px-2.5 rounded-xl border border-white/15 bg-white/[0.05] hover:bg-white/10 text-[11px] font-mono font-semibold text-slate-200 shrink-0 transition-colors cursor-pointer"
+            >
+              {voiceLang === 'ar' ? 'AR' : 'EN'}
+            </button>
             <textarea
               ref={textareaRef}
               value={input}
-              onChange={(e) => setInput(e.target.value)}
+              onChange={(e) => {
+                setInput(e.target.value);
+                if (voiceError) setVoiceError('');
+              }}
               onKeyDown={handleKeyDown}
               rows={1}
               placeholder={t.askPlaceholder}
-              className="flex-1 bg-transparent resize-none border-0 focus:outline-none text-sm text-slate-900 placeholder:text-slate-400 px-2 py-1.5 max-h-36 dir-auto"
+              className="flex-1 bg-transparent resize-none border-0 focus:outline-none text-sm text-white placeholder:text-slate-400 px-2 py-1.5 max-h-36 dir-auto"
             />
             {isStreaming ? (
               <button
                 type="button"
                 onClick={() => abortRef.current?.abort()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 text-white text-xs font-medium hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-700 text-white text-xs font-semibold hover:bg-blue-600 transition-colors whitespace-nowrap shrink-0"
               >
                 <Square className="w-3.5 h-3.5 fill-current" />
                 {t.stopBtn}
@@ -601,7 +745,7 @@ export const SupportChatView: React.FC<SupportChatViewProps> = ({
               <button
                 type="submit"
                 disabled={!input.trim()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-sky-700 text-white text-xs font-medium hover:bg-sky-800 disabled:bg-slate-300 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-[#059669] to-[#10b981] text-white text-xs font-semibold hover:brightness-110 disabled:opacity-40 disabled:cursor-not-allowed transition-all whitespace-nowrap shrink-0 shadow-[0_8px_20px_-8px_rgba(16,185,129,0.65)]"
               >
                 <ArrowUp className="w-3.5 h-3.5" />
                 {t.sendBtn}
