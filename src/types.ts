@@ -145,14 +145,10 @@ export const EQUIPMENT_FAMILIES: EquipmentFamilyMeta[] = [
     id: 'Air Handling Units',
     labelEn: 'Air Handling Units',
     labelAr: 'Air Handling Units',
-    subtitleEn: 'Central AHU, DX, VRF/Chilled Water & Plug Fan',
-    subtitleAr: 'وحدات مناولة الهواء (AHU) — DX / VRF & Chilled Water / Plug Fan',
+    subtitleEn: 'Central AHU · COPRA Plug Fan',
+    subtitleAr: 'وحدات مناولة الهواء (AHU) — COPRA Plug Fan',
     shortCode: 'AHU',
-    suggestedModels: [
-      'Plug Fan',
-      'Air handling unit with DX unit',
-      'Air handling unit for VRF and chilled water system',
-    ],
+    suggestedModels: ['COPRA Plug Fan'],
   },
   {
     id: 'UCEH',

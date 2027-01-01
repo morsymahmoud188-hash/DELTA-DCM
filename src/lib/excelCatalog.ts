@@ -334,10 +334,11 @@ export function getAllWorkbookBomVirtualDocs(): KbDoc[] {
     .filter((d): d is KbDoc => Boolean(d));
 }
 
-export const AHU_DX_MODEL = 'Air handling unit with DX unit';
-export const AHU_CHILLED_VRF_MODEL = 'Air handling unit for VRF and chilled water system';
+export const AHU_COPRA_MODEL = 'COPRA Plug Fan';
+export const AHU_DX_VARIATION = 'Air handling unit with DX unit';
+export const AHU_CHILLED_VRF_VARIATION = 'Air handling unit for VRF and chilled water system';
 
-/** Built-in COPRA AHU wiring diagrams backed by the uploaded PDF files in /public/assets/aistudio/ */
+/** Built-in COPRA Plug Fan AHU wiring diagrams backed by the uploaded PDF files in /public/assets/aistudio/ */
 export function getBuiltInAhuWiringDocs(): KbDoc[] {
   return [
     {
@@ -345,12 +346,12 @@ export function getBuiltInAhuWiringDocs(): KbDoc[] {
       title: 'Direct Expansion (DX) Unit — Power Supply & Run Signals (COPRA)',
       category: 'Air Handling Units',
       docType: 'wiring_diagram',
-      modelCode: AHU_DX_MODEL,
-      variation: 'Power Supply & Run Signals',
+      modelCode: AHU_COPRA_MODEL,
+      variation: AHU_DX_VARIATION,
       summary: 'COPRA DX Model wiring: 380V 3-phase power (L3, L2, L1, PE) and Modbus run signals (Terminal 1: A, Terminal 2: B).',
       extractedText: [
         '### Direct Expansion (DX) Unit — Power & Control Terminals (COPRA_DX-Model_v2)',
-        '**Category**: Air Handling Units → **Air handling unit with DX unit**',
+        '**Category**: Air Handling Units → **COPRA Plug Fan** → **Air handling unit with DX unit**',
         '',
         '#### Power Supply (380 V)',
         '| Order (Left to Right) | Terminal | Description |',
@@ -371,7 +372,7 @@ export function getBuiltInAhuWiringDocs(): KbDoc[] {
       sourceFileName: 'COPRA_DX-Model_v2.pdf',
       mimeType: 'application/pdf',
       fileUrl: '/assets/aistudio/COPRA_DX-Model_v2_3391aadd.pdf',
-      tags: ['AHU', 'Air Handling Units', 'DX', 'Direct Expansion', 'COPRA', '380V', 'Modbus', 'L1', 'L2', 'L3', 'PE', 'Wiring'],
+      tags: ['AHU', 'Air Handling Units', 'COPRA Plug Fan', 'DX', 'Direct Expansion', 'COPRA', '380V', 'Modbus', 'L1', 'L2', 'L3', 'PE', 'Wiring'],
       partCount: 0,
       status: 'active',
       createdBy: 'workbook',
@@ -381,12 +382,12 @@ export function getBuiltInAhuWiringDocs(): KbDoc[] {
       title: 'CHILLED WATER UNIT - VRV / VRF — Power Supply & Run Signals (COPRA)',
       category: 'Air Handling Units',
       docType: 'wiring_diagram',
-      modelCode: AHU_CHILLED_VRF_MODEL,
-      variation: 'Power Supply & Run Signals',
+      modelCode: AHU_COPRA_MODEL,
+      variation: AHU_CHILLED_VRF_VARIATION,
       summary: 'COPRA Chilled Water / VRF (VRV) wiring: 380V 3-phase power (L3, L2, L1, PE), Analog Signal (1: GND, 2: 0-10V), and Modbus (3: A, 4: B).',
       extractedText: [
         '### CHILLED WATER UNIT - VRV / VRF — Power & Control Terminals (COPRA_Chilled-Model_v2)',
-        '**Category**: Air Handling Units → **Air handling unit for VRF and chilled water system**',
+        '**Category**: Air Handling Units → **COPRA Plug Fan** → **Air handling unit for VRF and chilled water system**',
         '',
         '#### Power Supply (380 V)',
         '| Order (Left to Right) | Terminal | Description |',
@@ -409,7 +410,7 @@ export function getBuiltInAhuWiringDocs(): KbDoc[] {
       sourceFileName: 'COPRA_Chilled-Model_v2.pdf',
       mimeType: 'application/pdf',
       fileUrl: '/assets/aistudio/COPRA_Chilled-Model_v2_ecee6958.pdf',
-      tags: ['AHU', 'Air Handling Units', 'VRF', 'VRV', 'Chilled Water', 'COPRA', '380V', '0-10V', 'GND', 'Analog', 'Modbus', 'L1', 'L2', 'L3', 'PE', 'Wiring'],
+      tags: ['AHU', 'Air Handling Units', 'COPRA Plug Fan', 'VRF', 'VRV', 'Chilled Water', 'COPRA', '380V', '0-10V', 'GND', 'Analog', 'Modbus', 'L1', 'L2', 'L3', 'PE', 'Wiring'],
       partCount: 0,
       status: 'active',
       createdBy: 'workbook',
